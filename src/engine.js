@@ -1,5 +1,3 @@
-import { costFor } from "./data.js";
-
 const triangle = {
   Saber: "Lancer",
   Lancer: "Archer",
@@ -17,8 +15,7 @@ const weak = {
   Assassin: "Caster",
 };
 const has = (unit, tag) => unit.tags?.includes(tag);
-const unitCost = (u) =>
-  Number.isFinite(Number(u.cost)) ? Number(u.cost) : costFor(u.rarity);
+const unitCost = (u) => u.cost;
 
 // Higher scores mean a better fit for the selected battle plan.
 function roleScore(unit, goal, enemy) {

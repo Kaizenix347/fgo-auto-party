@@ -1,3 +1,19 @@
+import { costExceptions } from "./costs.js";
+import { CE_COST_BY_RARITY, SERVANT_COST_BY_RARITY } from "./rarity.js";
+
+export function servantCost(collectionNo, rarity, region = "NA") {
+  return (
+    costExceptions[region].servants[collectionNo] ??
+    SERVANT_COST_BY_RARITY[rarity] ??
+    12
+  );
+}
+export function ceCost(collectionNo, rarity, region = "NA") {
+  return (
+    costExceptions[region].ces[collectionNo] ?? CE_COST_BY_RARITY[rarity] ?? 9
+  );
+}
+
 export const servantSeeds = [
   ["Artoria Caster", "Caster", 5, "Arts", "support", "charge,arts,defense"],
   ["Scáthach-Skadi", "Caster", 5, "Quick", "support", "charge,quick,crit"],
@@ -67,7 +83,7 @@ export const servantSeeds = [
   card,
   role,
   tags: tags.split(","),
-  cost: costFor(rarity),
+  cost: name === "Mash Kyrielight" ? 0 : servantCost(null, rarity),
   face: null,
   seed: true,
 }));
@@ -93,14 +109,11 @@ export const ceSeeds = [
   name,
   rarity,
   tags: tags.split(","),
-  cost: costFor(rarity),
+  cost: ceCost(null, rarity),
   face: null,
   seed: true,
 }));
 
-export function costFor(rarity) {
-  return { 0: 0, 1: 3, 2: 4, 3: 7, 4: 12, 5: 16 }[rarity] ?? 12;
-}
 const norm = (s) =>
   String(s || "")
     .toLowerCase()
@@ -146,14 +159,16 @@ function displayClass(name) {
     .map((word) => word[0]?.toUpperCase() + word.slice(1))
     .join(" ");
 }
-export function normalizeServant(item) {
+export function normalizeServant(item, region = "NA") {
   const seed = findSeed(item, servantSeeds);
   return {
     id: String(item.collectionNo || item.id),
     name: item.name || seed?.name || "Unknown Servant",
     className: displayClass(item.className || seed?.className),
     rarity: item.rarity ?? seed?.rarity ?? 3,
-    cost: item.cost ?? costFor(item.rarity ?? seed?.rarity ?? 3),
+    cost:
+      item.cost ??
+      servantCost(item.collectionNo, item.rarity ?? seed?.rarity ?? 3, region),
     face: item.face || item.extraAssets?.faces?.ascension?.[1] || null,
     card: seed?.card || "Unknown",
     role: seed?.role || "flex",
@@ -161,13 +176,15 @@ export function normalizeServant(item) {
     seed: false,
   };
 }
-export function normalizeCE(item) {
+export function normalizeCE(item, region = "NA") {
   const seed = findSeed(item, ceSeeds);
   return {
     id: String(item.collectionNo || item.id),
     name: item.name || seed?.name || "Unknown CE",
     rarity: item.rarity ?? seed?.rarity ?? 3,
-    cost: item.cost ?? costFor(item.rarity ?? seed?.rarity ?? 3),
+    cost:
+      item.cost ??
+      ceCost(item.collectionNo, item.rarity ?? seed?.rarity ?? 3, region),
     face: item.face || null,
     tags: seed?.tags || [],
     seed: false,
@@ -186,8 +203,8 @@ export async function loadCatalog(region) {
   return {
     servants: servants
       .filter((x) => x.collectionNo > 0 && x.type !== "enemyCollectionDetail")
-      .map(normalizeServant),
-    ces: ces.filter((x) => x.collectionNo > 0).map(normalizeCE),
+      .map((x) => normalizeServant(x, region)),
+    ces: ces.filter((x) => x.collectionNo > 0).map((x) => normalizeCE(x, region)),
     live: true,
   };
 }

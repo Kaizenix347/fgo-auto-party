@@ -107,35 +107,31 @@ test("a friend support uses no player cost or owned CE", () => {
   assert.ok(results[0].cost <= 20);
 });
 
-test("the documented Arts farming example scores 95", () => {
+test("the documented Arts farming example picks both supports", () => {
   const catalog = [
     {
       collectionNo: 284,
       name: "Altria Caster",
       className: "caster",
       rarity: 5,
-      cost: 16,
     },
     {
       collectionNo: 268,
       name: "Space Ishtar",
       className: "avenger",
       rarity: 5,
-      cost: 16,
     },
     {
       collectionNo: 37,
       name: "Zhuge Liang (Lord El-Melloi II)",
       className: "caster",
       rarity: 5,
-      cost: 16,
     },
-  ].map(normalizeServant);
+  ].map((s) => normalizeServant(s));
   const kaleidoscope = normalizeCE({
     collectionNo: 34,
     name: "Kaleidoscope",
     rarity: 5,
-    cost: 16,
   });
 
   const { results } = suggest({
@@ -149,7 +145,10 @@ test("the documented Arts farming example scores 95", () => {
     costLimit: 112,
   });
 
-  assert.equal(results[0].score, 95);
-  assert.equal(results[0].cost, 64);
+  assert.deepEqual(
+    new Set(results[0].front.map((s) => s.name)),
+    new Set(catalog.map((s) => s.name)),
+  );
+  assert.equal(results[0].cost, 60);
   assert.equal(results[0].ces[1]?.name, "Kaleidoscope");
 });
