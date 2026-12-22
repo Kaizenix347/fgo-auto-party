@@ -191,13 +191,17 @@ export function normalizeCE(item, region = "NA") {
   };
 }
 export async function loadCatalog(region) {
+  // Fall back to the offline sample when Atlas Academy does not answer.
+  const options = { signal: AbortSignal.timeout(15000) };
   const suffix = region === "JP" ? "_lang_en" : "";
   const [servants, ces] = await Promise.all([
     fetch(
       `https://api.atlasacademy.io/export/${region}/basic_servant${suffix}.json`,
+      options,
     ).then(check),
     fetch(
       `https://api.atlasacademy.io/export/${region}/basic_equip${suffix}.json`,
+      options,
     ).then(check),
   ]);
   return {

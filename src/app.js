@@ -1,26 +1,33 @@
-import { servantSeeds, ceSeeds, loadCatalog, sameServant } from "./data.js";
+import {
+  mergeCollection,
+  readSaved,
+  readSettings,
+  resolveCollection,
+  storageKey,
+} from "./collection.js";
+import { servantSeeds, ceSeeds, loadCatalog } from "./data.js";
 import { suggest } from "./engine.js";
 
 const getElement = (selector) => document.querySelector(selector);
 const state = {
   region: "NA",
+  catalog: "loading", // then "live" or "offline"
   servants: servantSeeds,
   ces: ceSeeds,
   owned: new Set(),
   core: [],
   ceCounts: {},
+  hidden: 0,
   filter: "all",
   servantLimit: 12,
   ceLimit: 8,
   goal: "balanced",
   enemy: "any",
-  friend: false,
+  friend: true,
   cost: 112,
   result: null,
 };
 
-// The browser owns the collection. We store names and classes alongside IDs
-// because the small offline sample and Atlas Academy use different IDs.
 const escapeHtml = (value) =>
   String(value ?? "").replace(
     /[&<>"']/g,
@@ -29,80 +36,27 @@ const escapeHtml = (value) =>
         ch
       ],
   );
-const key = () => `chaldea-party-lab:${state.region}`;
 
 function save() {
-  const savedServant = (id) => {
-    const servant = state.servants.find((item) => item.id === id);
-    return (
-      servant && {
-        id: servant.id,
-        name: servant.name,
-        className: servant.className,
-      }
-    );
-  };
-
+  // Until the catalog settles we cannot tell which saved entries it knows.
+  if (state.catalog === "loading") return;
   const data = {
-    ownedServants: [...state.owned].map(savedServant).filter(Boolean),
-    coreServants: state.core.map(savedServant).filter(Boolean),
-    ceCounts: Object.entries(state.ceCounts)
-      .map(([id, count]) => {
-        const ce = state.ces.find((item) => item.id === id);
-        return ce && { id: ce.id, name: ce.name, count };
-      })
-      .filter(Boolean),
+    ...mergeCollection(readSaved(localStorage, state.region), state, state),
     goal: state.goal,
     enemy: state.enemy,
     friend: state.friend,
     cost: state.cost,
   };
   try {
-    localStorage.setItem(key(), JSON.stringify(data));
+    localStorage.setItem(storageKey(state.region), JSON.stringify(data));
   } catch (error) {
     // The builder still works when a browser blocks local storage.
     console.warn("Collection could not be saved in this browser:", error);
   }
 }
 function loadSaved() {
-  let data = {};
-  try {
-    data = JSON.parse(localStorage.getItem(key()) || "{}");
-  } catch {}
-  const servantId = (entry) => {
-    const saved = typeof entry === "string" ? { name: entry } : entry;
-    return (
-      state.servants.find((unit) => unit.id === saved.id)?.id ||
-      state.servants.find((unit) => saved.className && sameServant(unit, saved))
-        ?.id ||
-      state.servants.find((unit) => unit.name === saved.name)?.id
-    );
-  };
-  const ceId = (entry) =>
-    state.ces.find((ce) => ce.id === entry.id)?.id ||
-    state.ces.find((ce) => ce.name === entry.name)?.id;
-
-  const ownedEntries = data.ownedServants || data.ownedNames || [];
-  const coreEntries = data.coreServants || data.coreNames || [];
-  state.owned = new Set(ownedEntries.map(servantId).filter(Boolean));
-  state.core = coreEntries.map(servantId).filter(Boolean).slice(0, 3);
-  state.ceCounts = Object.fromEntries(
-    (data.ceCounts || [])
-      .map((entry) => {
-        const saved = Array.isArray(entry)
-          ? { name: entry[0], count: entry[1] }
-          : entry;
-        return [
-          ceId(saved),
-          Math.max(0, Math.min(6, Number(saved.count) || 0)),
-        ];
-      })
-      .filter(([id]) => id),
-  );
-  state.goal = data.goal || "balanced";
-  state.enemy = data.enemy || "any";
-  state.friend = !!data.friend;
-  state.cost = Number.isFinite(Number(data.cost)) ? Number(data.cost) : 112;
+  const data = readSaved(localStorage, state.region);
+  Object.assign(state, resolveCollection(data, state), readSettings(data));
   getElement("#goal").value = state.goal;
   getElement("#enemy").value = state.enemy;
   getElement("#friend").checked = state.friend;
@@ -411,32 +365,44 @@ getElement("#generate").onclick = () => {
   renderResults();
 };
 getElement("#region").onchange = (event) => switchRegion(event.target.value);
+function setCatalog(status) {
+  state.catalog = status;
+  // Edits made before the catalog loads would be lost, so block them.
+  getElement(".content-grid").inert = status === "loading";
+}
+let latestLoad = 0;
 async function switchRegion(region) {
+  const load = ++latestLoad;
   state.region = region;
   state.servants = servantSeeds;
   state.ces = ceSeeds;
   state.result = null;
   state.servantLimit = 12;
   state.ceLimit = 8;
+  setCatalog("loading");
   loadSaved();
   render();
   renderResults();
   getElement("#data-status").textContent = `Loading ${region} catalog…`;
-  const expectedRegion = region;
   try {
     const catalog = await loadCatalog(region);
-    if (state.region !== expectedRegion) return;
+    if (load !== latestLoad) return;
     state.servants = catalog.servants;
     state.ces = catalog.ces;
     // Live IDs differ from sample IDs, so resolve saved names and classes again.
     loadSaved();
+    setCatalog("live");
     getElement("#data-status").textContent =
       `${region} catalog · ${state.servants.length} Servants`;
     save();
     render();
   } catch (error) {
-    if (state.region !== expectedRegion) return;
-    getElement("#data-status").textContent = "Offline sample catalog";
+    if (load !== latestLoad) return;
+    setCatalog("offline");
+    const hidden = state.hidden
+      ? ` · ${state.hidden} saved ${state.hidden === 1 ? "Servant" : "Servants"} hidden`
+      : "";
+    getElement("#data-status").textContent = `Offline sample catalog${hidden}`;
     console.warn("Atlas Academy catalog unavailable:", error);
   }
 }
