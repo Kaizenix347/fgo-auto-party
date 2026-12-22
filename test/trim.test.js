@@ -145,3 +145,12 @@ test("only the first option of a choice counts, and conditions are not assumed",
   assert.deepEqual(fx, [{ k: "np", to: "self", v: 10 }]);
   assert.deepEqual(unread, ["gainNp (condition)"]);
 });
+
+test("stuns and seals keep how long they last", () => {
+  const state = (type) => ({
+    ...func("addState", "self", [{ Rate: 5000, Turn: 2, Count: -1 }]),
+    buffs: [{ type }],
+  });
+  const { fx } = trimEffects(["donotAct", "donotNoble", "donotSkill"].map(state));
+  assert.deepEqual(fx, ["stun", "noNp", "noSkill"].map((k) => ({ k, to: "self", turns: 2 })));
+});

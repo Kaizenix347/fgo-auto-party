@@ -15,6 +15,10 @@ const LOWEST_ROLL = 0.9;
 const OVERKILL = 1.5;
 const FULL = 99; // The game rounds 99% up to a full gauge.
 export const MYSTIC = "mystic";
+const BLOCKS_NP = ["stun", "noNp"];
+const BLOCKS_SKILLS = ["stun", "noSkill"];
+const BLOCKS = ["stun", "noNp", "noSkill"];
+const ALLIES = ["ptOne", "ptOneOther", "ptAll", "ptOther", "ptFull"];
 
 const at = (value, level) => (Array.isArray(value) ? value[level - 1] : value);
 const atLevel = (effects, level) =>
@@ -37,7 +41,12 @@ export function createSkills(skills, levels = [10, 10, 10]) {
       form: has("form"),
       swap: has("swap"),
       cools: has("cd"),
-      stuns: fx.some((e) => e.k === "late" && e.fx.some((f) => f.k === "stun")),
+      // Leaves its target unable to act on a later turn.
+      stuns: fx.some((e) => e.k === "late" && e.fx.some((f) => BLOCKS.includes(f.k))),
+      // Stops NPs or skills straight away, for the user or for allies.
+      blocksOwnNp: fx.some((e) => BLOCKS_NP.includes(e.k) && e.to === "self"),
+      blocksAllyNp: fx.some((e) => BLOCKS_NP.includes(e.k) && ALLIES.includes(e.to)),
+      seals: fx.some((e) => BLOCKS_SKILLS.includes(e.k) && ALLIES.includes(e.to)),
       targeted: fx.some((e) => ["ptOne", "ptOneOther"].includes(e.to)),
       selfOnly: fx.every((e) => e.to === "self" || e.k === "swap"),
       turns: Math.min(99, ...fx.filter((e) => e.turns).map((e) => e.turns)),
@@ -83,7 +92,6 @@ export function start(context) {
     cooldowns: units.map((u) => u.skills.map(() => 0)),
     used: units.map((u) => u.skills.map(() => false)),
     fired: units.map(() => false),
-    stunned: units.map(() => false),
     mystic: (mystic?.skills || []).map(() => 0),
     enemy: [],
     swapped: false,
@@ -98,7 +106,6 @@ export const copy = (s) => ({
   cooldowns: s.cooldowns.map((c) => [...c]),
   used: s.used.map((c) => [...c]),
   fired: [...s.fired],
-  stunned: [...s.stunned],
   mystic: [...s.mystic],
   enemy: [...s.enemy],
 });
@@ -139,13 +146,19 @@ function apply(effects, context, state, user, target) {
         state.gauge[i] = Math.max(0, state.gauge[i] - effect.v);
       else if (effect.k === "cd")
         state.cooldowns[i] = state.cooldowns[i].map((c) => c - effect.v);
-      else if (effect.k === "stun") state.stunned[i] = true;
       else if (effect.k === "leave") leave(state, i);
       else if (effect.k !== "form" && effect.k !== "swap")
         state.buffs[i] = [...state.buffs[i], effect];
     }
   }
 }
+
+const blocked = (state, unit, kinds) => state.buffs[unit].some((b) => kinds.includes(b.k));
+export const canUseSkills = (state, unit) =>
+  unit === MYSTIC || !blocked(state, unit, BLOCKS_SKILLS);
+export const canFire = (state, unit) => !blocked(state, unit, BLOCKS_NP);
+const cannot = (state, unit, what) =>
+  blocked(state, unit, ["stun"]) ? "cannot act" : `cannot use ${what}`;
 
 function leave(state, unit) {
   const slot = state.field.indexOf(unit);
@@ -173,6 +186,8 @@ export function useSkill(context, state, { unit, skill, target }) {
     throw new Error(`${units[unit].name} is not on the field`);
   if (target !== undefined && !state.field.includes(target))
     throw new Error("The target is not on the field");
+  if (!canUseSkills(state, unit))
+    throw new Error(`${units[unit].name} ${cannot(state, unit, "skills")}`);
   const cooldowns = isMystic ? state.mystic : state.cooldowns[unit];
   if (cooldowns[skill] > 0) throw new Error("That skill is on cooldown");
   const used = (isMystic ? mystic : units[unit]).skills[skill];
@@ -195,7 +210,7 @@ export function damagePerEnemy(unit, buffs, wave, rules, enemy = []) {
   if (!np?.power) return 0;
   const relation = rules.classRelation[unit.cls]?.[wave.cls] ?? 1;
   const card = sum(buffs, "card", np.card) + sum(enemy, "cardres", np.card);
-  const attack = sum(buffs, "atk") + (np.pierce ? 0 : sum(enemy, "def"));
+  const attack = sum(buffs, "atk") + sum(enemy, "def");
   // Boosts to NP damage buffs do not stack, so only the largest counts.
   const boost = buffs.reduce((n, b) => (b.k === "boost" ? Math.max(n, b.v) : n), 0);
   const strength = sum(buffs, "npd") * (1 + boost / 100);
@@ -243,7 +258,8 @@ export function fire(context, state, unit) {
   const { units, waves, rules } = context;
   swapNow(context, state);
   if (!state.field.includes(unit)) throw new Error(`${units[unit].name} is not on the field`);
-  if (state.stunned[unit]) throw new Error(`${units[unit].name} cannot act`);
+  if (!canFire(state, unit))
+    throw new Error(`${units[unit].name} ${cannot(state, unit, "an NP")}`);
   const attacker = units[unit];
   const wave = waves[state.wave];
   const gauge = state.gauge[unit];
@@ -273,18 +289,17 @@ export function fire(context, state, unit) {
 }
 
 function endTurn(context, state) {
-  for (const i of state.field) {
+  const due = [];
+  // Work from a copy, because a Servant may leave during the loop.
+  for (const i of [...state.field]) {
     state.gauge[i] = Math.min(context.units[i].cap, state.gauge[i] + sum(state.buffs[i], "regen"));
-    const due = state.buffs[i].filter((b) => b.k === "late" && !(b.after > 1));
-    if (due.length) {
-      state.buffs[i] = state.buffs[i].filter((b) => !due.includes(b));
-      for (const late of due) apply(late.fx, context, state, i, i);
-    }
+    for (const b of state.buffs[i]) if (b.k === "late" && !(b.after > 1)) due.push([i, b]);
   }
   state.buffs = state.buffs.map((list, i) =>
     state.bench.includes(i)
       ? list
       : list
+          .filter((b) => !due.some(([, late]) => late === b))
           .map((b) => ({
             ...b,
             ...(b.turns && { turns: b.turns - 1 }),
@@ -292,6 +307,9 @@ function endTurn(context, state) {
           }))
           .filter((b) => b.turns !== 0),
   );
+  // Delayed effects start after this turn's countdown, so a one-turn buff
+  // lasts through the next turn.
+  for (const [i, late] of due) apply(late.fx, context, state, i, i);
   state.cooldowns = state.cooldowns.map((list, i) =>
     state.bench.includes(i) ? list : list.map((c) => c - 1),
   );

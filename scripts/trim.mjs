@@ -27,6 +27,8 @@ const TRAITS = {
   upCriticaldamage: "crit",
   regainStar: "stars",
 };
+// Effects that stop a Servant from acting, using NPs or using skills.
+const BLOCKS = { donotAct: "stun", donotNoble: "noNp", donotSkill: "noSkill" };
 const DELAYED = ["selfturnendFunction", "delayFunction"];
 // Effects on NP gauge or cooldowns that we cannot calculate, so we warn.
 const WARN = [
@@ -122,7 +124,9 @@ function addBuff(b, f, to, base, add, unread, delayed) {
     add({ k: "regen", to, v: values(f.svals, 100), ...timing });
   else if (b.type === "shortenSkillAfterUseSkill")
     add({ k: "reload", to, v: values(f.svals, 1, "Count") });
-  else if (b.type === "donotAct" && !to.startsWith("enemy")) add({ k: "stun", to });
+  else if (BLOCKS[b.type]) {
+    if (!to.startsWith("enemy")) add({ k: BLOCKS[b.type], to, ...timing });
+  }
   else if (b.type === "upChagetd") return;
   else if (TRAITS[b.type]) add({ k: "tag", to, tag: TRAITS[b.type] });
   else if (DELAYED.includes(b.type)) {
@@ -192,7 +196,6 @@ function trimNP(np, delayed) {
     card: CARDS[np.card],
     aoe: damage ? damage.funcTargetType === "enemyAll" : null,
     power: damage ? values(damage.svals, 10) : 0,
-    ...(damage?.funcType === "damageNpPierce" && { pierce: true }),
     gain: round((np.npGain?.np?.[0] ?? 0) / 100),
     hits: np.npDistribution,
     before: before.fx,

@@ -3,17 +3,13 @@
 import { createUnit, damagePerEnemy } from "./simulate.js";
 
 const ALLY = ["ptOne", "ptOneOther", "ptAll", "ptOther", "ptFull"];
-const top = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+// Buffs the caster gives to others but does not receive.
+const OTHERS = ["ptOther", "ptOneOther", "ptSelfAnotherFirst"];
 const skillEffects = (unit) => unit.record.skills.flatMap((s) => s.fx);
 const tagCount = (unit, tags) =>
   [...skillEffects(unit), ...unit.record.nps[0].before, ...unit.record.nps[0].after].filter(
     (e) => e.k === "tag" && tags.includes(e.tag),
   ).length;
-const allyCharge = (unit) =>
-  skillEffects(unit)
-    .filter((e) => e.k === "np" && ALLY.includes(e.to))
-    .reduce((n, e) => n + top(e.v), 0);
-
 // A friend's Servant uses none of the player's cost. The friend is tracked by
 // slot because it may be a copy of a Servant the player also fields.
 const partyCost = (party, friendSlot) =>
@@ -36,11 +32,31 @@ export function suggest({
   const byId = new Map(servants.map((s) => [s.id, s]));
   const banned = new Set(excluded);
 
+  // A friend's Servant keeps the assumed levels, even when it is a copy of one
+  // whose levels the player has set.
+  const asFriend = (unit) => ({ ...unit, isFriend: true });
+  const levelsOf = (unit) => (unit.isFriend ? {} : details[unit.id] || {});
+  const leveled = new Map();
+  const atLevels = (unit) =>
+    cached(leveled, unit, () => {
+      const { np = 1, levels } = levelsOf(unit);
+      const shape = createUnit(unit.record, { np, levels });
+      return { skills: shape.skills.flatMap((s) => s.fx), before: shape.np?.before || [] };
+    });
+  const cached = (map, key, make) => {
+    if (!map.has(key)) map.set(key, make());
+    return map.get(key);
+  };
+  const allyCharge = (unit) =>
+    atLevels(unit)
+      .skills.filter((e) => e.k === "np" && ALLY.includes(e.to))
+      .reduce((n, e) => n + e.v, 0);
+
   /* Scoring */
   const shapes = new Map();
   const shapesOf = (unit) => {
     if (!shapes.has(unit)) {
-      const d = details[unit.id] || {};
+      const d = levelsOf(unit);
       shapes.set(
         unit,
         unit.record.nps
@@ -57,10 +73,9 @@ export function suggest({
     if (!gifts.has(ally))
       gifts.set(
         ally,
-        [...skillEffects(ally), ...ally.record.nps[0].before]
+        [...atLevels(ally).skills, ...atLevels(ally).before]
           .filter((e) => (ALLY.includes(e.to) || e.to.startsWith("enemy")) && e.v)
-          .filter((e) => !e.vs && !["np", "cd", "gain", "regen"].includes(e.k))
-          .map((e) => ({ ...e, v: top(e.v) })),
+          .filter((e) => !e.vs && !["np", "cd", "gain", "regen"].includes(e.k)),
       );
     return gifts.get(ally);
   };
@@ -75,7 +90,9 @@ export function suggest({
     return Math.max(
       0,
       ...shapesOf(unit).map((shape) => {
-        const own = [...shape.skills.flatMap((s) => s.fx), ...shape.np.before].filter((e) => e.v);
+        const own = [...shape.skills.flatMap((s) => s.fx), ...shape.np.before].filter(
+          (e) => e.v && !OTHERS.includes(e.to),
+        );
         const enemySide = own.filter((e) => ["def", "cardres"].includes(e.k));
         const buffs = [...shape.buffs, ...own, ...given, ...ce].filter(
           (e) => !["def", "cardres", "np"].includes(e.k),
@@ -108,9 +125,9 @@ export function suggest({
   function rate(unit) {
     const damage = isAttacker(unit) ? soloBurst(unit) / 4000 : 0;
     if (goal === "survival") return guard(unit) + damage * 0.5;
-    const support = skillEffects(unit)
-      .filter((e) => ALLY.includes(e.to) && !e.vs && e.v)
-      .reduce((n, e) => n + top(e.v), 0);
+    const support = atLevels(unit)
+      .skills.filter((e) => ALLY.includes(e.to) && !e.vs && e.v)
+      .reduce((n, e) => n + e.v, 0);
     return damage + support * 0.25 + guard(unit) * 0.4;
   }
   function scoreFront(front) {
@@ -172,7 +189,10 @@ export function suggest({
   }
 
   /* Candidates */
-  const locked = core.map((id) => byId.get(id)).filter(Boolean);
+  const locked = core
+    .map((id) => byId.get(id))
+    .filter(Boolean)
+    .map((s) => (owned.has(s.id) ? s : asFriend(s)));
   if (locked.length > 3) return { error: "Choose no more than three core Servants." };
   const unowned = locked.filter((s) => !owned.has(s.id));
   if (unowned.length > (friend ? 1 : 0))
@@ -200,7 +220,9 @@ export function suggest({
   const friends =
     friend && !unowned.length && need
       ? servants
-          .filter((s) => !banned.has(s.id) && !isAttacker(s))
+          .filter((s) => !banned.has(s.id))
+          .map(asFriend)
+          .filter((s) => !isAttacker(s))
           .map((unit) => ({ unit, value: rate(unit) }))
           .sort((a, b) => b.value - a.value)
           .slice(0, 12)
@@ -273,7 +295,7 @@ export function suggest({
     const out = [];
     const lead = slots.reduce((a, b) => (b.damage > a.damage ? b : a));
     if (lead.damage) {
-      const np = details[lead.unit.id]?.np || 1;
+      const np = levelsOf(lead.unit).np || 1;
       out.push(
         `${lead.name}'s NP deals about ${Math.round(lead.damage / 1000)}k at NP${np} with every buff active.`,
       );

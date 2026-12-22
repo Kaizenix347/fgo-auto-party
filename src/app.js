@@ -572,6 +572,7 @@ function setStatus(status) {
   state.status = status;
   // Nothing can be edited or saved safely without the catalog.
   getElement(".content-grid").inert = status !== "live";
+  getElement("#generate-mobile").disabled = status !== "live";
 }
 let latestLoad = 0;
 async function switchRegion(region) {

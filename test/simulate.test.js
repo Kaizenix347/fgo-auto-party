@@ -190,3 +190,77 @@ test("two NP damage boosts do not stack", () => {
   assert.equal(damage([npd, boost, boost]), damage([npd, boost]));
   assert.ok(damage([npd, boost]) > damage([npd]));
 });
+
+const stun = (turns) => ({ k: "stun", to: "self", ...(turns && { turns }) });
+const charger = (effects) => support([skill([fx("np", "ptOne", 100), ...effects])]);
+
+test("a stunned Servant can neither act nor fire until it wears off", () => {
+  const units = [
+    createUnit(record({ skills: [skill([stun(1)]), skill([fx("atk", "self", 10)])] }), {
+      charge: 100,
+    }),
+    createUnit(charger([])),
+  ];
+  const own = (n) => ({ unit: 0, skill: n });
+  assert.throws(() => run(units, { actions: [[own(0)], [], []] }), /cannot act/);
+  assert.throws(() => run(units, { actions: [[own(0), own(1)], [], []] }), /cannot act/);
+});
+
+test("a stun from an NP covers the next turn and then ends", () => {
+  const sleepy = record({ skills: [skill([fx("atk", "self", 10)])] });
+  sleepy.nps = [{ ...sleepy.nps[0], after: [stun(2)] }];
+  const units = [
+    createUnit(sleepy, { charge: 100 }),
+    createUnit(record(), { charge: 100 }),
+    createUnit(charger([])),
+  ];
+  const act = [{ unit: 0, skill: 0 }];
+  assert.throws(() => run(units, { firing: [0, 1, 0], actions: [[], act, []] }), /cannot act/);
+  const later = run(units, {
+    firing: [0, 1, 0],
+    actions: [[], [], [...act, { unit: 2, skill: 0, target: 0 }]],
+  });
+  assert.equal(later.waves[2].short, 0);
+});
+
+test("seals block only NPs or only skills", () => {
+  const sealed = (k) => [
+    createUnit(record({ skills: [skill([{ k, to: "self", turns: 1 }]), skill([])] }), {
+      charge: 100,
+    }),
+  ];
+  const both = [[{ unit: 0, skill: 0 }, { unit: 0, skill: 1 }], [], []];
+  assert.throws(() => run(sealed("noNp"), { actions: both }), /cannot use an NP/);
+  assert.throws(() => run(sealed("noSkill"), { actions: both }), /cannot use skills/);
+  assert.equal(run(sealed("noSkill"), { actions: [both[0].slice(0, 1), [], []] }).waves[0].short, 0);
+});
+
+test("a buff that starts next turn is active next turn", () => {
+  const delayed = { k: "late", to: "self", after: 1, fx: [fx("atk", "self", 100, { turns: 1 })] };
+  const units = [
+    createUnit(record({ skills: [skill([delayed])] }), { charge: 100 }),
+    createUnit(charger([])),
+  ];
+  const { waves: w } = run(units, {
+    actions: [[{ unit: 0, skill: 0 }], [{ unit: 1, skill: 0, target: 0 }], []],
+  });
+  assert.ok(Math.abs(w[1].damage / w[0].damage - 2) < 0.001);
+  assert.ok(Math.abs(w[2].damage / w[0].damage - 1) < 0.001);
+});
+
+test("a Servant leaving at the end of a turn does not cost the next one their regen", () => {
+  const goes = { k: "late", to: "self", after: 1, fx: [{ k: "leave", to: "self" }] };
+  const units = [
+    createUnit(support([skill([goes])])),
+    createUnit(record({ passive: [fx("regen", "self", 100)] }), { charge: 100 }),
+  ];
+  const result = run(units, { firing: [1, 1, 1], actions: [[{ unit: 0, skill: 0 }], [], []] });
+  assert.equal(result.waves[1].short, 0);
+});
+
+test("NPs that ignore defense still benefit from defense down", () => {
+  const unit = createUnit(record());
+  unit.np.pierce = true;
+  const damage = (enemy) => damagePerEnemy(unit, [], { cls: "any" }, rules, enemy);
+  assert.ok(Math.abs(damage([{ k: "def", v: 30 }]) / damage([]) - 1.3) < 0.001);
+});

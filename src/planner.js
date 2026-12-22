@@ -4,6 +4,8 @@
 import {
   CARD_REFUND,
   MYSTIC,
+  canFire,
+  canUseSkills,
   copy,
   createSkills,
   createUnit,
@@ -104,7 +106,7 @@ function readySkills(context, state) {
   const present = [...state.field];
   if (swap && !state.swapped && swap.wave === state.wave) present.push(swap.in);
   const list = [];
-  for (const unit of present)
+  for (const unit of present.filter((u) => canUseSkills(state, u)))
     units[unit].skills.forEach((skill, i) => {
       if (state.cooldowns[unit][i] > 0) return;
       if (state.fired[unit] && skill.form) return;
@@ -164,12 +166,24 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     useSkill(context, state, action);
     actions.push(action);
   };
+  // A stun or seal on this turn's attacker would cost the NP.
+  const stopsNp = ({ data, unit }, firing) =>
+    data.blocksAllyNp || (data.blocksOwnNp && unit === firing);
+  // Skills that seal allies go last, after those allies have used theirs.
+  // Someone arriving by Order Change comes later still, and avoids the seal.
+  const skillOrder = (firing) => {
+    const place = ({ data, unit }) => {
+      const usual = turnOrder(context, unit, firing);
+      return data.seals ? Math.max(2.5, usual + 0.5) : usual;
+    };
+    return (a, b) => place(a) - place(b);
+  };
 
   function useBuffs(state, actions, firing, final) {
     const { wave } = state;
     const options = readySkills(context, state)
       .filter((o) => helps(context, o.data, o.unit, wave))
-      .sort((a, b) => turnOrder(context, a.unit, firing) - turnOrder(context, b.unit, firing));
+      .sort(skillOrder(firing));
     for (const option of options) {
       const { data, unit } = option;
       const leaving = context.swap?.wave === wave && context.swap.out === unit;
@@ -178,6 +192,10 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
       if (data.charges !== final || (final && !lastChance)) continue;
       if (final && state.used[unit]?.[option.skill] && state.cooldowns[unit][option.skill] > 0) continue;
       const { turns } = data;
+      if (stopsNp(option, firing) || !canUseSkills(state, unit)) continue;
+      // Do not seal or put to sleep an ally who still has skills to give.
+      if (data.seals && wave !== last) continue;
+      if (data.stuns && wave !== last && canStillHelp(state, firing)) continue;
       if (data.selfOnly && unit !== firing) continue;
       const firesAgain = context.firing.slice(wave + 1).includes(firing);
       if (data.stuns && firesAgain) continue;
@@ -186,6 +204,9 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
       act(state, actions, option, firing);
     }
   }
+
+  const canStillHelp = (state, unit) =>
+    context.units[unit].skills.some((s, i) => !s.selfOnly && state.cooldowns[unit][i] <= 1);
 
   function step(state, history, results) {
     if (solutions >= limit || nodes > budget) return;
@@ -198,7 +219,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     }
     const firing = context.firing[state.wave];
     const { swap } = context;
-    if (!state.field.includes(firing) || state.stunned[firing]) return;
+    if (!state.field.includes(firing) || !canFire(state, firing)) return;
     // A sacrifice may already have moved someone out of or into the field.
     if (swap?.wave === state.wave)
       if (!state.field.includes(swap.out) || !state.bench.includes(swap.in)) return;
@@ -209,7 +230,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     const needed = shortfall(prepared, firing);
     const options = readySkills(context, prepared)
       .map((o) => ({ ...o, charge: chargeFrom(context, prepared, o, firing) }))
-      .filter((o) => o.charge > 0)
+      .filter((o) => o.charge > 0 && !stopsNp(o, firing))
       .filter((o) => !(o.data.stuns && context.firing.slice(state.wave + 1).includes(firing)));
     let sets = needed ? chargeSets(options, needed - 1) : [[]];
     if (!sets.length) {
@@ -219,10 +240,13 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     for (const set of sets) {
       const next = copy(prepared);
       const actions = [...opening];
-      const ordered = [...set].sort(
-        (a, b) => turnOrder(context, a.unit, firing) - turnOrder(context, b.unit, firing),
-      );
-      for (const option of ordered) act(next, actions, option, firing);
+      const ordered = [...set].sort(skillOrder(firing));
+      const usable = ordered.every((option) => {
+        if (!canUseSkills(next, option.unit)) return false;
+        act(next, actions, option, firing);
+        return true;
+      });
+      if (!usable) continue;
       useBuffs(next, actions, firing, true);
       precharge(next, actions, firing);
       const result = fire(context, next, firing);
@@ -238,7 +262,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     if (swap?.wave !== state.wave || nextUp === undefined || nextUp === firing) return;
     if (state.swapped || !state.field.includes(nextUp) || !state.field.includes(swap.out)) return;
     for (const option of readySkills(context, state))
-      if (option.unit === swap.out && chargeFrom(context, state, option, nextUp) > 0)
+      if (canUseSkills(state, option.unit) && option.unit === swap.out && chargeFrom(context, state, option, nextUp) > 0)
         act(state, actions, option, nextUp);
   }
 
@@ -409,15 +433,21 @@ export function planFarming(input) {
   /* Frontlines */
   const slots = 3 - locked.length;
   const fill = [...new Set([...attackers, ...supports])];
-  const fronts = [];
-  for (const withFriend of friendPool.length && slots ? [true, false] : [false]) {
-    const size = Math.min(slots - (withFriend ? 1 : 0), fill.length);
-    for (const group of combinations(fill, size)) {
-      const base = [...locked, ...group];
-      if (!withFriend) fronts.push(base);
-      else for (const f of friendPool) fronts.push([...base, f]);
+  // The game fills all three places, so add the cheapest Servants if few help.
+  for (const m of [...pool].sort((a, b) => a.record.cost - b.record.cost))
+    if (fill.length < slots && !fill.some((f) => f.record.no === m.record.no)) fill.push(m);
+  const makeFronts = (places) => {
+    const fronts = [];
+    for (const withFriend of friendPool.length && slots ? [true, false] : [false]) {
+      const size = Math.max(0, Math.min(places - (withFriend ? 1 : 0), fill.length));
+      for (const group of combinations(fill, size)) {
+        const base = [...locked, ...group];
+        if (!withFriend) fronts.push(base);
+        else for (const f of friendPool) fronts.push([...base, f]);
+      }
     }
-  }
+    return fronts.filter((f) => cost(f) <= costLimit && f.some(canAttack));
+  };
   const frontValue = (front) => {
     const [value] = front
       .filter(canAttack)
@@ -437,7 +467,10 @@ export function planFarming(input) {
     if (!cache.has(m)) cache.set(m, attackerValue(m, waves, rules));
     return cache.get(m);
   }
-  const affordable = fronts.filter((f) => cost(f) <= costLimit && f.some(canAttack));
+  let affordable = [];
+  // Leave a place empty only when the cost limit allows nothing else.
+  for (let places = slots; places >= 0 && !affordable.length; places -= 1)
+    affordable = makeFronts(places);
   if (!affordable.length)
     return { error: "No party fits this cost limit. Raise it or use lower-cost Servants." };
   const rankedFronts = affordable
@@ -483,7 +516,13 @@ export function planFarming(input) {
       ].filter((p) => !p || cost([...front, p]) <= costLimit);
       for (const plug of plugs) {
         const members = plug ? [...front, plug] : front;
-        const outcome = playParty(members, front.length, { allowShort, allowTrios });
+        let outcome = null;
+        try {
+          outcome = playParty(members, front.length, { allowShort, allowTrios });
+        } catch (error) {
+          // One party the simulator cannot play must not hide all the others.
+          console.warn("A party was skipped:", error);
+        }
         if (outcome) found.push({ ...outcome, front });
       }
     }
@@ -666,7 +705,7 @@ export function planFarming(input) {
     const inside = new Set(members.map((m) => m.record.no));
     const own = () => all.filter((m) => !m.friend).length;
     for (const m of pool.filter((p) => !inside.has(p.record.no)).sort((a, b) => a.record.cost - b.record.cost)) {
-      if (all.length === 6 || own() === 5 || spent + m.record.cost > costLimit) break;
+      if (size < 3 || all.length === 6 || own() === 5 || spent + m.record.cost > costLimit) break;
       all.push({ no: m.record.no, friend: false, ce: null });
       spent += m.record.cost;
     }

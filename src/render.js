@@ -164,7 +164,7 @@ export function teamCard(team, find, { title, tag, buttons = "", editable = fals
     const unit = servant(m);
     const ce = m.ce && find.ce(m.ce.no);
     const gear = m.friend
-      ? `Friend support${ce ? ` · ${ce.name}` : ""}`
+      ? `Friend support${ce ? ` · ${ce.name}${m.ce.mlb ? " (MLB)" : ""}` : ""}`
       : ce
         ? `${ce.name}${m.ce.mlb ? " (MLB)" : ""}`
         : "Any CE";

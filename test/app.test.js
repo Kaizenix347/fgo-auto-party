@@ -69,6 +69,7 @@ test("nothing is saved while the catalog loads, and nothing is lost if it fails"
   app.setGoal("boss");
   assert.equal(store[KEY], JSON.stringify(saved));
   assert.equal(app.elements[".content-grid"].inert, true);
+  assert.equal(app.elements["#generate-mobile"].disabled, true);
   await app.fail();
   assert.match(app.elements["#data-status"].textContent, /collection is safe/);
   app.setGoal("survival");
@@ -81,6 +82,7 @@ test("a loaded page saves changes and keeps entries it does not know", async () 
   await import("../src/app.js?works");
   await app.answer();
   assert.equal(app.elements[".content-grid"].inert, false);
+  assert.equal(app.elements["#generate-mobile"].disabled, false);
   assert.match(app.elements["#data-status"].textContent, /422 Servants/);
   app.click({ own: "16" });
   const names = JSON.parse(store[KEY]).ownedServants.map((s) => s.name);

@@ -140,3 +140,23 @@ test("a full roster is planned quickly", () => {
   assert.ok(results.length === 3);
   assert.ok(process.cpuUsage(started).user / 1000 < 8000);
 });
+
+test("Servants who stun themselves or seal skills do not break planning", (t) => {
+  // The planner warns when it has to skip a party it could not play.
+  const warn = t.mock.method(console, "warn", () => {});
+  for (const name of ["Passionlip", "Charlemagne", "Tristan", "Cnoc na Riabh Yaraändoo", "Jinako Carigiri", "Tamamo Cat"]) {
+    const no = find(name);
+    const { results } = plan({ owned: [no, id.ishtar, id.waver], core: [no], friend: true });
+    assert.ok(results?.length, name);
+    for (const r of results) simulate(r.replay);
+  }
+  assert.equal(warn.mock.callCount(), 0);
+});
+
+test("a full field is used when enough Servants are owned", () => {
+  const { results } = plan({
+    owned: [id.arash, find("Heracles"), find("Sasaki Kojirou"), find("Medusa", "rider")],
+    core: [id.arash],
+  });
+  for (const r of results) assert.equal(r.front.length, 3);
+});

@@ -42,3 +42,9 @@ test("every nickname points at a real Servant", () => {
   const names = new Set([...na.servants, ...jp.servants].map((s) => s.name));
   assert.deepEqual(Object.keys(NICKNAMES).filter((n) => !names.has(n)), []);
 });
+
+test("Japanese text searches Japanese names instead of matching everything", () => {
+  const found = jp.ces.filter((c) => matches(c, "礼装"));
+  assert.ok(found.length < jp.ces.length / 10);
+  assert.ok(found.every((c) => c.name.normalize("NFKD").includes("礼装")));
+});

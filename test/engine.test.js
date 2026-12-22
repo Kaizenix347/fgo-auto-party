@@ -113,6 +113,8 @@ test("reasons tell a friend apart from the player's own copy", () => {
     owned: new Set([bride, castoria]),
     core: [bride, castoria],
     friend: true,
+    // Castoria is then the only support a friend can offer.
+    servants: servants.filter((s) => [bride, castoria].includes(s.id)),
   });
   const doubled = results.find((p) => p.front.filter((s) => s.id === castoria).length === 2);
   assert.ok(doubled);
@@ -136,4 +138,42 @@ test("a full roster is ranked quickly", () => {
   const { results } = run({ owned: new Set(servants.map((s) => s.id)), friend: true });
   assert.equal(results.length, 3);
   assert.ok(process.cpuUsage(started).user / 1000 < 8000);
+});
+
+const spoken = (party) => Number(party.reasons.join(" ").match(/about (\d+)k/)[1]);
+
+test("support skill levels change the estimate, but never a friend's", () => {
+  const koyan = id("Koyanskaya of Light");
+  const low = { [koyan]: { np: 1, levels: [1, 1, 1] } };
+  const mine = { owned: new Set([heracles, koyan, mash]), core: [heracles, koyan] };
+  assert.ok(spoken(run({ ...mine, details: low }).results[0]) < spoken(run(mine).results[0]));
+  const theirs = { owned: new Set([heracles, mash]), core: [heracles, koyan], friend: true };
+  assert.equal(
+    spoken(run({ ...theirs, details: low }).results[0]),
+    spoken(run(theirs).results[0]),
+  );
+});
+
+test("a buff for other allies does not raise the caster's own damage", () => {
+  const ishtar = servants.find((s) => s.name === "Space Ishtar");
+  const strip = (s) => ({
+    ...s,
+    record: {
+      ...s.record,
+      skills: s.record.skills.map((k) => ({
+        ...k,
+        fx: k.fx.filter((e) => !["ptOther", "ptOneOther"].includes(e.to)),
+      })),
+    },
+  });
+  const others = servants.filter((s) => [arash, mash].includes(s.id));
+  const estimate = (unit) =>
+    spoken(
+      run({
+        servants: [unit, ...others],
+        owned: new Set([unit.id, arash, mash]),
+        core: [unit.id],
+      }).results[0],
+    );
+  assert.equal(estimate(ishtar), estimate(strip(ishtar)));
 });
