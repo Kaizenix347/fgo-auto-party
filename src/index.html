@@ -85,7 +85,7 @@
               <div class="switch-row">
                 <div>
                   <strong>Friend support slot</strong>
-                  <p>Allow one unowned Servant in the frontline.</p>
+                  <p>Use one friend's Servant, including a copy of one you own.</p>
                 </div>
                 <label class="switch"
                   ><input id="friend" type="checkbox" /><span></span
@@ -120,6 +120,21 @@
                     autocomplete="off"
                   />
                 </div>
+              </div>
+              <div class="backup-row">
+                <button id="export-backup" class="text-button">
+                  Export backup
+                </button>
+                <button id="import-backup" class="text-button">
+                  Import backup
+                </button>
+                <input
+                  id="backup-file"
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                />
+                <span id="backup-status" role="status"></span>
               </div>
               <div class="filter-row">
                 <button class="filter active" data-filter="all">All</button
