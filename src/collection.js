@@ -137,3 +137,76 @@ export function readSettings(data) {
     cost: Number.isFinite(cost) && cost >= 0 ? cost : 112,
   };
 }
+
+const BACKUP_APP = "chaldea-party-lab";
+const REGIONS = ["NA", "JP"];
+const LIST_FIELDS = [
+  "ownedServants",
+  "ownedNames",
+  "coreServants",
+  "coreNames",
+  "ceCounts",
+];
+
+export function createBackup(storage, now = new Date()) {
+  const regions = {};
+  for (const region of REGIONS) {
+    const data = readSaved(storage, region);
+    if (Object.keys(data).length) regions[region] = data;
+  }
+  return JSON.stringify(
+    {
+      app: BACKUP_APP,
+      version: 1,
+      exportedAt: now.toISOString(),
+      regions,
+    },
+    null,
+    2,
+  );
+}
+
+export function parseBackup(text) {
+  let backup;
+  try {
+    backup = JSON.parse(text);
+  } catch {
+    throw new Error("This file is not a readable backup.");
+  }
+  if (backup?.app !== BACKUP_APP)
+    throw new Error("This is not a Chaldea Party Lab backup.");
+  if (backup.version !== 1)
+    throw new Error("This backup version is not supported.");
+  const regions = {};
+  for (const region of REGIONS) {
+    const data = backup.regions?.[region];
+    if (data === undefined) continue;
+    const valid =
+      isObject(data) &&
+      LIST_FIELDS.every(
+        (field) => data[field] === undefined || Array.isArray(data[field]),
+      );
+    if (!valid) throw new Error(`The ${region} data in this backup is damaged.`);
+    regions[region] = data;
+  }
+  if (!Object.keys(regions).length)
+    throw new Error("This backup has no collections in it.");
+  return regions;
+}
+
+export function restoreBackup(storage, regions) {
+  const previous = Object.keys(regions).map((region) => {
+    const key = storageKey(region);
+    return [key, storage.getItem(key)];
+  });
+  try {
+    for (const [region, data] of Object.entries(regions))
+      storage.setItem(storageKey(region), JSON.stringify(data));
+  } catch (error) {
+    for (const [key, text] of previous) {
+      if (text === null) storage.removeItem(key);
+      else storage.setItem(key, text);
+    }
+    throw error;
+  }
+}

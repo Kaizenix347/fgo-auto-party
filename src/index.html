@@ -121,6 +121,21 @@
                   />
                 </div>
               </div>
+              <div class="backup-row">
+                <button id="export-backup" class="text-button">
+                  Export backup
+                </button>
+                <button id="import-backup" class="text-button">
+                  Import backup
+                </button>
+                <input
+                  id="backup-file"
+                  type="file"
+                  accept="application/json,.json"
+                  hidden
+                />
+                <span id="backup-status" role="status"></span>
+              </div>
               <div class="filter-row">
                 <button class="filter active" data-filter="all">All</button
                 ><button class="filter" data-filter="owned">Owned</button

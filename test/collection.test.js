@@ -2,10 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ceSeeds, servantSeeds } from "../src/data.js";
 import {
+  createBackup,
   mergeCollection,
+  parseBackup,
   readSaved,
   readSettings,
   resolveCollection,
+  restoreBackup,
 } from "../src/collection.js";
 
 const sample = { servants: servantSeeds, ces: ceSeeds };
@@ -85,4 +88,37 @@ test("friend defaults on, but a saved choice wins", () => {
   assert.equal(readSettings({ friend: false }).friend, false);
   assert.equal(readSettings({ goal: "<b>" }).goal, "balanced");
   assert.equal(readSettings({}).cost, 112);
+});
+
+test("a backup round-trips", () => {
+  const storage = {
+    getItem: (k) => (k.endsWith(":NA") ? JSON.stringify(saved) : null),
+    setItem() {},
+  };
+  assert.deepEqual(parseBackup(createBackup(storage)), { NA: saved });
+});
+
+for (const text of [
+  "not json",
+  "null",
+  "{}",
+  '{"app":"chaldea-party-lab","version":2,"regions":{"NA":{}}}',
+  '{"app":"chaldea-party-lab","version":1,"regions":{}}',
+  '{"app":"chaldea-party-lab","version":1,"regions":{"NA":{"ownedServants":5}}}',
+])
+  test(`rejects backup: ${text}`, () =>
+    assert.throws(() => parseBackup(text), /backup/i));
+
+test("a failed restore puts every region back", () => {
+  const store = { "chaldea-party-lab:NA": "old" };
+  const storage = {
+    getItem: (k) => store[k] ?? null,
+    setItem: (k, v) => {
+      if (k.endsWith(":JP")) throw new Error("full");
+      store[k] = v;
+    },
+    removeItem: (k) => delete store[k],
+  };
+  assert.throws(() => restoreBackup(storage, { NA: saved, JP: saved }), /full/);
+  assert.deepEqual(store, { "chaldea-party-lab:NA": "old" });
 });

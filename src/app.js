@@ -1,8 +1,11 @@
 import {
+  createBackup,
   mergeCollection,
+  parseBackup,
   readSaved,
   readSettings,
   resolveCollection,
+  restoreBackup,
   storageKey,
 } from "./collection.js";
 import { servantSeeds, ceSeeds, loadCatalog } from "./data.js";
@@ -36,26 +39,33 @@ const escapeHtml = (value) =>
         ch
       ],
   );
+// Reading localStorage itself can throw when a browser blocks it, so look it up
+// on each call, where the error is handled.
+const storage = {
+  getItem: (key) => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: (key) => localStorage.removeItem(key),
+};
 
 function save() {
   // Until the catalog settles we cannot tell which saved entries it knows.
   if (state.catalog === "loading") return;
   const data = {
-    ...mergeCollection(readSaved(localStorage, state.region), state, state),
+    ...mergeCollection(readSaved(storage, state.region), state, state),
     goal: state.goal,
     enemy: state.enemy,
     friend: state.friend,
     cost: state.cost,
   };
   try {
-    localStorage.setItem(storageKey(state.region), JSON.stringify(data));
+    storage.setItem(storageKey(state.region), JSON.stringify(data));
   } catch (error) {
     // The builder still works when a browser blocks local storage.
     console.warn("Collection could not be saved in this browser:", error);
   }
 }
 function loadSaved() {
-  const data = readSaved(localStorage, state.region);
+  const data = readSaved(storage, state.region);
   Object.assign(state, resolveCollection(data, state), readSettings(data));
   getElement("#goal").value = state.goal;
   getElement("#enemy").value = state.enemy;
@@ -363,6 +373,42 @@ getElement("#generate").onclick = () => {
     costLimit: state.cost,
   });
   renderResults();
+};
+function backupStatus(message) {
+  getElement("#backup-status").textContent = message;
+}
+getElement("#export-backup").onclick = () => {
+  const url = URL.createObjectURL(
+    new Blob([createBackup(storage)], { type: "application/json" }),
+  );
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `chaldea-party-lab-${new Date().toISOString().slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  backupStatus("Backup exported.");
+};
+getElement("#import-backup").onclick = () => getElement("#backup-file").click();
+getElement("#backup-file").onchange = async (event) => {
+  const [file] = event.target.files;
+  if (!file) return;
+  try {
+    const regions = parseBackup(await file.text());
+    const names = Object.keys(regions).join(" and ");
+    if (!confirm(`Replace your saved ${names} collection with this backup?`))
+      return;
+    restoreBackup(storage, regions);
+    state.result = null;
+    loadSaved();
+    render();
+    renderResults();
+    backupStatus(`Restored your ${names} collection.`);
+  } catch (error) {
+    backupStatus(`Import failed. ${error.message}`);
+  } finally {
+    // Allow the same file to be chosen again.
+    event.target.value = "";
+  }
 };
 getElement("#region").onchange = (event) => switchRegion(event.target.value);
 function setCatalog(status) {

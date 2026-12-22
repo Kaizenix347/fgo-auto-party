@@ -54,3 +54,18 @@ test("the collection survives an offline visit", async () => {
   assert.equal(after.goal, "farming");
   assert.deepEqual(after.ownedServants, saved.ownedServants);
 });
+
+test("the app still starts when the browser blocks storage", async () => {
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    get() {
+      throw new Error("blocked");
+    },
+  });
+  await import("../src/app.js?blocked-storage");
+  await new Promise(setImmediate);
+  assert.equal(
+    document.querySelector("#data-status").textContent,
+    "Loading NA catalog…",
+  );
+});
