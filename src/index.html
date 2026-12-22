@@ -19,6 +19,7 @@
           ><span>◇</span> Party builder</a
         >
         <a class="nav-item" href="#collection"><span>▦</span> My Chaldea</a>
+        <a class="nav-item" href="#teams"><span>☆</span> Saved teams</a>
         <div class="sidebar-bottom">
           <span class="dot"></span><span id="data-status">Loading catalog…</span
           ><small>Atlas Academy game data</small>
@@ -63,25 +64,20 @@
               <div class="field-grid">
                 <label
                   >Battle plan<select id="goal">
-                    <option value="balanced">Balanced team</option>
                     <option value="farming">3-turn farming</option>
                     <option value="boss">Boss fight</option>
                     <option value="survival">Survival</option>
                   </select></label
                 >
-                <label
-                  >Enemy class<select id="enemy">
-                    <option value="any">Any / mixed</option>
-                    <option value="Saber">Saber</option>
-                    <option value="Archer">Archer</option>
-                    <option value="Lancer">Lancer</option>
-                    <option value="Rider">Rider</option>
-                    <option value="Caster">Caster</option>
-                    <option value="Assassin">Assassin</option>
-                    <option value="Berserker">Berserker</option>
-                  </select></label
-                >
+                <label id="enemy-field"
+                  >Enemy class<select id="enemy"></select
+                ></label>
+                <label id="mystic-field"
+                  >Mystic Code<select id="mystic"></select
+                ></label>
               </div>
+              <div id="waves" class="waves"></div>
+              <div id="excluded" class="excluded"></div>
               <div class="switch-row">
                 <div>
                   <strong>Friend support slot</strong>
@@ -102,8 +98,8 @@
                 <span id="core-count" class="count-pill">0 / 3 selected</span>
               </div>
               <p class="section-intro">
-                Lock up to three Servants into every suggestion. Mark who you
-                own below; only owned Servants can fill the other slots.
+                Optional. Lock up to three Servants into every suggestion, or
+                leave this empty to search everyone you own.
               </p>
               <div id="core-tray" class="core-tray"></div>
               <div class="collection-head">
@@ -140,6 +136,20 @@
                 <button class="filter active" data-filter="all">All</button
                 ><button class="filter" data-filter="owned">Owned</button
                 ><button class="filter" data-filter="unowned">Unowned</button>
+                <select id="class-filter" aria-label="Filter by class"></select>
+                <select id="rarity-filter" aria-label="Filter by rarity">
+                  <option value="">Any rarity</option>
+                  <option value="5">5★</option>
+                  <option value="4">4★</option>
+                  <option value="3">3★</option>
+                  <option value="2">2★</option>
+                  <option value="1">1★</option>
+                  <option value="0">0★</option>
+                </select>
+              </div>
+              <div class="bulk-row">
+                <button id="own-shown" class="text-button"></button>
+                <button id="disown-shown" class="text-button"></button>
               </div>
               <div id="servant-list" class="catalog-list"></div>
               <div class="catalog-footer">
@@ -159,8 +169,8 @@
                 <span id="ce-count" class="count-pill">0 owned</span>
               </div>
               <p class="section-intro">
-                Add the CEs you own. Suggestions assign each copy once and
-                respect your party cost limit.
+                Add the CEs you own and mark any that are max limit broken
+                (MLB). Each copy is used once, within your party cost.
               </p>
               <div class="ce-controls">
                 <div class="search-wrap">
@@ -173,6 +183,13 @@
                   />
                 </div>
                 <label class="cost-label"
+                  >Master level
+                  <input
+                    id="master-level"
+                    type="number"
+                    min="1"
+                    placeholder="Sets cost" /></label
+                ><label class="cost-label"
                   >Max party cost
                   <input id="cost" type="number" min="0" max="200" value="112"
                 /></label>
@@ -197,8 +214,8 @@
                 </div>
                 <h2>Your next lineup<br />starts here.</h2>
                 <p>
-                  We’ll weigh card synergy, support, survival, enemy class, CEs,
-                  and cost.
+                  Farming plans every NP charge and skill. Boss and survival
+                  plans rank your Servants by buffs, damage and protection.
                 </p>
                 <button id="generate" class="primary-button">
                   Generate parties <span>↗</span>
@@ -225,15 +242,22 @@
             </div>
           </aside>
         </div>
+        <section id="viewed" class="suggestions"></section>
         <section id="suggestions" class="suggestions"></section>
+        <section id="teams" class="suggestions"></section>
         <footer>
           Unofficial fan tool · Game data by
           <a href="https://api.atlasacademy.io" target="_blank" rel="noreferrer"
             >Atlas Academy</a
           >
-          · Synergy scores are planning heuristics, not damage simulations.
+          · Results are estimates, not guarantees.
         </footer>
       </main>
+    </div>
+    <div class="mobile-bar">
+      <button id="generate-mobile" class="primary-button">
+        Generate parties <span>↗</span>
+      </button>
     </div>
     <script type="module" src="/app.js"></script>
   </body>

@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "start": "node server.js",
-    "costs": "node scripts/build-costs.mjs",
+    "data": "node scripts/build-data.mjs",
     "test": "node --test"
   }
 }

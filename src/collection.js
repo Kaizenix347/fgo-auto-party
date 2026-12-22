@@ -1,18 +1,25 @@
-import { sameServant } from "./data.js";
+import { canonicalName, norm } from "./data.js";
 
-// Saved entries hold names and classes as well as IDs, because the offline
-// sample and Atlas Academy use different IDs.
-const GOALS = ["balanced", "farming", "boss", "survival"];
-const ENEMIES = [
+// Saved entries hold names and classes as well as IDs, because earlier versions
+// used different IDs and some Servants are missing from one region.
+const GOALS = ["farming", "boss", "survival"];
+export const ENEMIES = [
   "any",
-  "Saber",
-  "Archer",
-  "Lancer",
-  "Rider",
-  "Caster",
-  "Assassin",
-  "Berserker",
+  "saber",
+  "archer",
+  "lancer",
+  "rider",
+  "caster",
+  "assassin",
+  "berserker",
+  "ruler",
+  "avenger",
+  "alterEgo",
+  "moonCancer",
+  "foreigner",
+  "pretender",
 ];
+export const ORDER_CHANGE = 20; // Mystic Code: Chaldea Combat Uniform
 
 export const storageKey = (region) => `chaldea-party-lab:${region}`;
 
@@ -57,11 +64,14 @@ const findServant = (entry, servants) =>
   // Different Servants share a name, so trust the name alone only for old
   // saves that have no class.
   servants.find((unit) =>
-    entry.className ? sameServant(unit, entry) : unit.name === entry.name,
+    entry.className
+      ? canonicalName(unit.name) === canonicalName(entry.name) &&
+        norm(unit.className).replace(" ", "") === norm(entry.className).replace(" ", "")
+      : canonicalName(unit.name) === canonicalName(entry.name),
   );
 const findCE = (entry, ces) =>
   ces.find((ce) => ce.id === entry.id) ||
-  ces.find((ce) => ce.name === entry.name);
+  ces.find((ce) => canonicalName(ce.name) === canonicalName(entry.name));
 
 export function resolveCollection(data, { servants, ces }) {
   const saved = savedEntries(data);
@@ -123,13 +133,58 @@ export function mergeCollection(previous, { servants, ces }, state) {
   };
 }
 
+const clamp = (value, low, high, fallback) => {
+  const number = Number(value ?? NaN);
+  return Number.isFinite(number)
+    ? Math.max(low, Math.min(high, Math.round(number)))
+    : fallback;
+};
+const idList = (list) =>
+  (Array.isArray(list) ? list : [])
+    .filter((id) => ["string", "number"].includes(typeof id))
+    .map(String);
+
+function readWave(wave) {
+  const hp = Number(wave?.hp);
+  return {
+    count: clamp(wave?.count, 1, 6, 3),
+    cls: ENEMIES.includes(wave?.cls) ? wave.cls : "any",
+    hp: Number.isFinite(hp) && hp > 0 ? Math.round(hp) : null,
+  };
+}
+export function readDetails(details) {
+  const levels = Array.isArray(details.levels) ? details.levels : [];
+  return {
+    np: clamp(details.np, 1, 5, 1),
+    levels: [0, 1, 2].map((i) => clamp(levels[i], 1, 10, 10)),
+    append2: clamp(details.append2, 0, 20, 0),
+    append5: details.append5 === true,
+  };
+}
+
 export function readSettings(data) {
   const cost = Number(data.cost ?? NaN);
+  const enemy = String(data.enemy || "any");
+  const enemyKey = enemy[0].toLowerCase() + enemy.slice(1);
+  const waves = Array.isArray(data.waves) ? data.waves : [];
   return {
-    goal: GOALS.includes(data.goal) ? data.goal : "balanced",
-    enemy: ENEMIES.includes(data.enemy) ? data.enemy : "any",
+    goal: GOALS.includes(data.goal) ? data.goal : "farming",
+    enemy: ENEMIES.includes(enemyKey) ? enemyKey : "any",
     friend: typeof data.friend === "boolean" ? data.friend : true,
     cost: Number.isFinite(cost) && cost >= 0 ? cost : 112,
+    waves: [0, 1, 2].map((i) => readWave(waves[i])),
+    mysticCode:
+      data.mysticCode === 0 || Number(data.mysticCode) > 0
+        ? Number(data.mysticCode)
+        : ORDER_CHANGE,
+    details: Object.fromEntries(
+      Object.entries(isObject(data.details) ? data.details : {})
+        .filter(([, d]) => isObject(d))
+        .map(([id, d]) => [id, readDetails(d)]),
+    ),
+    excluded: idList(data.excluded),
+    limitBroken: idList(data.limitBroken),
+    teams: (Array.isArray(data.teams) ? data.teams : []).filter(isObject),
   };
 }
 
