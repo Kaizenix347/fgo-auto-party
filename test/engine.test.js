@@ -195,3 +195,34 @@ test("suggestions do not repeat the same frontline", () => {
   );
   assert.equal(new Set(keys).size, keys.length);
 });
+
+for (const costLimit of [20, 30]) {
+  test(`expensive Servants never hide a valid party at cost ${costLimit}`, () => {
+    const unit = (id, cost, role, tags) => ({
+      id,
+      name: id,
+      className: "Saber",
+      rarity: 1,
+      cost,
+      card: "Buster",
+      role,
+      tags,
+    });
+    const big = Array.from({ length: 60 }, (_, i) =>
+      unit(`big${i}`, 16, "damage", ["aoe", "charge"]),
+    );
+    const small = ["a", "b"].map((id) => unit(id, 3, "flex", []));
+    const all = [unit("core", 3, "damage", ["aoe"]), ...big, ...small];
+    const { results, error } = suggest({
+      servants: all,
+      ces: [],
+      owned: new Set(all.map((s) => s.id)),
+      core: ["core"],
+      friend: false,
+      goal: "farming",
+      costLimit,
+    });
+    assert.equal(error, undefined);
+    assert.ok(results.every((r) => r.cost <= costLimit));
+  });
+}

@@ -212,9 +212,6 @@ export function suggest({
   const ownedUnits = servants.filter(
     (s) => owned.has(s.id) && !core.includes(s.id),
   );
-  const frontPool = ownedUnits
-    .sort((a, b) => roleScore(b, goal, enemy) - roleScore(a, goal, enemy))
-    .slice(0, 20);
   // Any support may come from a friend, including one the player owns.
   const friendCandidates =
     friend && !unownedCore.length
@@ -224,6 +221,18 @@ export function suggest({
     ? locked.indexOf(unownedCore[0])
     : null;
   const need = 3 - locked.length;
+  // Keep the cheapest units alongside the best ones, so a frontline that fits
+  // the cost limit is always considered when one exists.
+  const frontPool = [
+    ...new Set([
+      ...ownedUnits
+        .toSorted((a, b) => roleScore(b, goal, enemy) - roleScore(a, goal, enemy))
+        .slice(0, 20),
+      ...ownedUnits
+        .toSorted((a, b) => unitCost(a) - unitCost(b))
+        .slice(0, need),
+    ]),
+  ];
   const fronts = [];
   for (const countFriend of friendCandidates.length && need ? [0, 1] : [0]) {
     for (const group of choose(frontPool, need - countFriend)) {
@@ -247,6 +256,7 @@ export function suggest({
     }
   }
   const ranked = unique
+    .filter((row) => partyCost(row.front, row.friendSlot) <= costLimit)
     .map((row) => ({
       ...row,
       baseScore: scoreFront(row.front, goal, enemy),
