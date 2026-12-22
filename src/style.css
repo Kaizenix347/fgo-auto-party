@@ -416,8 +416,6 @@ main {
   justify-content: flex-start;
 }
 .core-slot .portrait {
-  position: relative;
-  overflow: hidden;
   width: 49px;
   height: 65px;
   flex: none;
@@ -513,6 +511,8 @@ main {
   min-height: 72px;
 }
 .portrait {
+  position: relative;
+  overflow: hidden;
   width: 43px;
   height: 55px;
   flex: none;
