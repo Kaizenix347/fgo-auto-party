@@ -54,8 +54,11 @@ const savedEntries = (data) => ({
 
 const findServant = (entry, servants) =>
   servants.find((unit) => unit.id === entry.id) ||
-  servants.find((unit) => entry.className && sameServant(unit, entry)) ||
-  servants.find((unit) => unit.name === entry.name);
+  // Different Servants share a name, so trust the name alone only for old
+  // saves that have no class.
+  servants.find((unit) =>
+    entry.className ? sameServant(unit, entry) : unit.name === entry.name,
+  );
 const findCE = (entry, ces) =>
   ces.find((ce) => ce.id === entry.id) ||
   ces.find((ce) => ce.name === entry.name);
@@ -69,7 +72,9 @@ export function resolveCollection(data, { servants, ces }) {
     owned: new Set(ownedIds),
     core: [...new Set(ids(saved.core))].slice(0, 3),
     ceCounts: Object.fromEntries(
+      // When two entries match one CE, the first one is shown and edited.
       saved.ces
+        .toReversed()
         .map((entry) => [
           findCE(entry, ces)?.id,
           Math.max(0, Math.min(6, Number(entry.count) || 0)),
@@ -84,47 +89,37 @@ export function resolveCollection(data, { servants, ces }) {
 // saving from the offline sample never drops them.
 export function mergeCollection(previous, { servants, ces }, state) {
   const saved = savedEntries(previous);
-  const merge = (list, find, ids, create) => {
+  const mergeServants = (list, ids) => {
     const known = new Map();
     const unknown = [];
     for (const entry of list) {
-      const id = find(entry)?.id;
-      if (!id) unknown.push(entry);
-      else if (!known.has(id)) known.set(id, entry);
+      const id = findServant(entry, servants)?.id;
+      if (id) known.set(id, [...(known.get(id) || []), entry]);
+      else unknown.push(entry);
     }
-    const current = ids.map((id) => known.get(id) || create(id));
-    return [...current.filter(Boolean), ...unknown];
+    const current = ids.flatMap((id) => {
+      if (known.has(id)) return known.get(id);
+      const unit = servants.find((item) => item.id === id);
+      return unit ? [{ id, name: unit.name, className: unit.className }] : [];
+    });
+    return [...current, ...unknown];
   };
-  const mergeServants = (list, ids) =>
-    merge(
-      list,
-      (entry) => findServant(entry, servants),
-      ids,
-      (id) => {
-        const unit = servants.find((item) => item.id === id);
-        return unit && { id, name: unit.name, className: unit.className };
-      },
-    );
-  const counted = Object.keys(state.ceCounts).filter(
-    (id) => state.ceCounts[id] > 0,
-  );
-  const mergedCEs = merge(
-    saved.ces,
-    (entry) => findCE(entry, ces),
-    counted,
-    (id) => {
-      const ce = ces.find((item) => item.id === id);
-      return ce && { id, name: ce.name };
-    },
-  ).map((entry) => {
+
+  const seen = new Set();
+  const savedCEs = saved.ces.map((entry) => {
     const id = findCE(entry, ces)?.id;
-    return id ? { ...entry, count: state.ceCounts[id] } : entry;
+    if (!id || seen.has(id)) return entry;
+    seen.add(id);
+    return { ...entry, count: state.ceCounts[id] || 0 };
   });
+  const newCEs = ces
+    .filter((ce) => state.ceCounts[ce.id] > 0 && !seen.has(ce.id))
+    .map((ce) => ({ id: ce.id, name: ce.name, count: state.ceCounts[ce.id] }));
 
   return {
     ownedServants: mergeServants(saved.owned, [...state.owned]),
     coreServants: mergeServants(saved.core, state.core),
-    ceCounts: mergedCEs,
+    ceCounts: [...savedCEs, ...newCEs].filter((entry) => entry.count !== 0),
   };
 }
 
@@ -181,10 +176,15 @@ export function parseBackup(text) {
   for (const region of REGIONS) {
     const data = backup.regions?.[region];
     if (data === undefined) continue;
+    const lists = isObject(data)
+      ? LIST_FIELDS.filter((field) => data[field] !== undefined)
+      : [];
     const valid =
-      isObject(data) &&
-      LIST_FIELDS.every(
-        (field) => data[field] === undefined || Array.isArray(data[field]),
+      lists.length > 0 &&
+      lists.every(
+        (field) =>
+          Array.isArray(data[field]) &&
+          entries(data[field]).length === data[field].length,
       );
     if (!valid) throw new Error(`The ${region} data in this backup is damaged.`);
     regions[region] = data;

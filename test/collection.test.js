@@ -122,3 +122,49 @@ test("a failed restore puts every region back", () => {
   assert.throws(() => restoreBackup(storage, { NA: saved, JP: saved }), /full/);
   assert.deepEqual(store, { "chaldea-party-lab:NA": "old" });
 });
+
+test("same-name Servants of another class stay separate offline", () => {
+  const data = {
+    ownedServants: [
+      { id: "51", name: "Sakata Kintoki", className: "Berserker" },
+      { id: "115", name: "Sakata Kintoki", className: "Rider" },
+    ],
+    coreServants: [],
+    ceCounts: [],
+  };
+  const state = resolveCollection(data, sample);
+  assert.equal(state.owned.size, 1);
+  assert.equal(state.hidden, 1);
+  assert.deepEqual(mergeCollection(data, sample, state), data);
+
+  const riderOnly = { ownedServants: [data.ownedServants[1]] };
+  assert.equal(resolveCollection(riderOnly, sample).owned.size, 0);
+});
+
+test("entries sharing one sample unit are all kept", () => {
+  const data = {
+    ownedServants: [
+      { id: "a", name: "Morgan", className: "Berserker" },
+      { id: "b", name: "Morgan", className: "Berserker" },
+    ],
+    coreServants: [],
+    ceCounts: [
+      { id: "c", name: "Kaleidoscope", count: 1 },
+      { id: "d", name: "Kaleidoscope", count: 3 },
+    ],
+  };
+  const state = resolveCollection(data, sample);
+  assert.deepEqual(mergeCollection(data, sample, state), data);
+  state.owned.clear();
+  assert.deepEqual(mergeCollection(data, sample, state).ownedServants, []);
+});
+
+for (const region of [{}, { foo: 1 }, { ownedServants: [5, null, {}] }])
+  test(`rejects damaged region: ${JSON.stringify(region)}`, () => {
+    const text = JSON.stringify({
+      app: "chaldea-party-lab",
+      version: 1,
+      regions: { NA: region },
+    });
+    assert.throws(() => parseBackup(text), /damaged/);
+  });
