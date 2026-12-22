@@ -256,7 +256,7 @@ function suggestionCard(party, index) {
   const titles = ["Recommended party", "Alternate lineup", "Flexible option"];
   const frontline = party.front
     .map((servant, slot) =>
-      teamMember(servant, party.ces[slot], servant.id === party.friendId),
+      teamMember(servant, party.ces[slot], slot === party.friendSlot),
     )
     .join("");
   const backline = party.back

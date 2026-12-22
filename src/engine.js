@@ -16,6 +16,13 @@ const weak = {
 };
 const has = (unit, tag) => unit.tags?.includes(tag);
 const unitCost = (u) => u.cost;
+// A friend's Servant uses none of the player's cost. The friend is tracked by
+// slot because it may be a copy of a Servant the player also fields.
+const partyCost = (party, friendSlot) =>
+  party.reduce(
+    (total, unit, slot) => total + (slot === friendSlot ? 0 : unitCost(unit)),
+    0,
+  );
 
 // Higher scores mean a better fit for the selected battle plan.
 function roleScore(unit, goal, enemy) {
@@ -93,14 +100,9 @@ function ceScore(ce, servant, goal) {
   }
   return score;
 }
-function assignCEs(party, ces, costLimit, goal, friendId) {
+function assignCEs(party, ces, costLimit, goal, friendSlot) {
   // Treat every owned CE copy as a separate item, then use each at most once.
-  // A friend support's Servant and CE do not use the player's party cost.
-  const base = party.reduce(
-    (total, servant) =>
-      total + (servant.id === friendId ? 0 : unitCost(servant)),
-    0,
-  );
+  const base = partyCost(party, friendSlot);
   if (base > costLimit) return null;
   let remaining = costLimit - base;
   const copies = ces.flatMap((ce) =>
@@ -114,7 +116,7 @@ function assignCEs(party, ces, costLimit, goal, friendId) {
   while (copies.length) {
     let best = null;
     party.forEach((servant, slot) => {
-      if (servant.id === friendId || assignments[slot]) return;
+      if (slot === friendSlot || assignments[slot]) return;
       copies.forEach((ce, copyIndex) => {
         if (unitCost(ce) <= remaining) {
           const score = ceScore(ce, servant, goal) + 1 - unitCost(ce) * 0.025;
@@ -131,8 +133,11 @@ function assignCEs(party, ces, costLimit, goal, friendId) {
   }
   return { assignments, cost: costLimit - remaining, ceScore: ceTotal };
 }
-function reasons(front, goal, enemy, assignments) {
+function reasons(units, friendSlot, goal, enemy, assignments) {
   const out = [];
+  const front = units.map((unit, slot) =>
+    slot === friendSlot ? { ...unit, name: `${unit.name} (friend)` } : unit,
+  );
   const damage = front.find((s) => s.role === "damage");
   const supports = front.filter((s) => s.role === "support");
   if (damage && supports.length) {
@@ -210,53 +215,51 @@ export function suggest({
   const frontPool = ownedUnits
     .sort((a, b) => roleScore(b, goal, enemy) - roleScore(a, goal, enemy))
     .slice(0, 20);
-  let friendCandidates = [];
-  if (friend && !unownedCore.length)
-    friendCandidates = servants
-      .filter(
-        (s) => !owned.has(s.id) && !core.includes(s.id) && s.role === "support",
-      )
-      .sort((a, b) => roleScore(b, goal, enemy) - roleScore(a, goal, enemy))
-      .slice(0, 8);
+  // Any support may come from a friend, including one the player owns.
+  const friendCandidates =
+    friend && !unownedCore.length
+      ? servants.filter((s) => s.role === "support")
+      : [];
+  const coreFriendSlot = unownedCore.length
+    ? locked.indexOf(unownedCore[0])
+    : null;
   const need = 3 - locked.length;
   const fronts = [];
   for (const countFriend of friendCandidates.length && need ? [0, 1] : [0]) {
-    const ownChoices = choose(frontPool, need - countFriend);
-    for (const group of ownChoices) {
+    for (const group of choose(frontPool, need - countFriend)) {
+      const own = [...locked, ...group];
       if (countFriend) {
         for (const support of friendCandidates)
-          fronts.push([...locked, ...group, support]);
-      } else fronts.push([...locked, ...group]);
+          fronts.push({ front: [...own, support], friendSlot: own.length });
+      } else fronts.push({ front: own, friendSlot: coreFriendSlot });
     }
   }
   if (!fronts.length)
     return { error: "Add enough owned Servants to complete the frontline." };
   const unique = [];
   const seen = new Set();
-  for (const front of fronts) {
-    const key = front
-      .map((x) => x.id)
-      .sort()
-      .join("|");
+  for (const row of fronts) {
+    const ids = row.front.map((x) => x.id).sort();
+    const key = [...ids, `friend:${row.front[row.friendSlot]?.id}`].join("|");
     if (!seen.has(key)) {
       seen.add(key);
-      unique.push(front);
+      unique.push(row);
     }
   }
   const ranked = unique
-    .map((front) => ({ front, baseScore: scoreFront(front, goal, enemy) }))
+    .map((row) => ({
+      ...row,
+      baseScore: scoreFront(row.front, goal, enemy),
+    }))
     .sort((a, b) => b.baseScore - a.baseScore)
     .slice(0, 50);
   const results = [];
   for (const row of ranked) {
-    const used = new Set(row.front.map((s) => s.id));
-    const friendId = row.front.find((s) => !owned.has(s.id))?.id || null;
-    const remainingCost =
-      costLimit -
-      row.front.reduce(
-        (total, unit) => total + (unit.id === friendId ? 0 : unitCost(unit)),
-        0,
-      );
+    const { front, friendSlot } = row;
+    const used = new Set(
+      front.filter((_, slot) => slot !== friendSlot).map((s) => s.id),
+    );
+    const remainingCost = costLimit - partyCost(front, friendSlot);
     let backCost = 0;
     const back = [];
     const eligibleBack = servants
@@ -273,18 +276,18 @@ export function suggest({
         backCost += unitCost(unit);
       }
     }
-    const party = [...row.front, ...back];
-    const ce = assignCEs(party, ces, costLimit, goal, friendId);
+    const party = [...front, ...back];
+    const ce = assignCEs(party, ces, costLimit, goal, friendSlot);
     if (!ce) continue;
     const score = Math.round(row.baseScore + ce.ceScore * 0.4);
     results.push({
-      front: row.front,
+      front,
       back,
       ces: ce.assignments,
       cost: ce.cost,
       score,
-      reasons: reasons(row.front, goal, enemy, ce.assignments),
-      friendId,
+      reasons: reasons(front, friendSlot, goal, enemy, ce.assignments),
+      friendSlot,
     });
   }
   results.sort((a, b) => b.score - a.score);

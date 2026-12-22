@@ -71,7 +71,9 @@ test("an unowned core needs the friend support slot", () => {
   const input = { ...base, core: ["friend"] };
   assert.match(suggest(input).error, /friend support/);
   const { results } = suggest({ ...input, friend: true });
-  assert.ok(results.every((party) => party.friendId === "friend"));
+  assert.ok(
+    results.every((party) => party.front[party.friendSlot].id === "friend"),
+  );
 });
 
 test("one owned CE copy is assigned no more than once", () => {
@@ -102,7 +104,8 @@ test("a friend support uses no player cost or owned CE", () => {
   });
 
   assert.ok(results.length > 0);
-  const friendSlot = results[0].front.findIndex((unit) => unit.id === "friend");
+  const { friendSlot } = results[0];
+  assert.equal(results[0].front[friendSlot].id, "friend");
   assert.equal(results[0].ces[friendSlot], null);
   assert.ok(results[0].cost <= 20);
 });
@@ -151,4 +154,44 @@ test("the documented Arts farming example picks both supports", () => {
   );
   assert.equal(results[0].cost, 60);
   assert.equal(results[0].ces[1]?.name, "Kaleidoscope");
+});
+
+test("a friend may be a copy of an owned support", () => {
+  const { results } = suggest({
+    ...base,
+    servants: servants.filter((s) => s.id !== "friend"),
+    friend: true,
+  });
+  const [best] = results;
+  assert.deepEqual(
+    best.front.map((s) => s.id),
+    ["damage", "support", "support"],
+  );
+  assert.equal(best.friendSlot, 2);
+  assert.equal(best.ces[2], null);
+  assert.equal(best.cost, 48); // 16 + 16 + backline 4 + CE 12
+  assert.match(best.reasons.join(" "), /Support \(friend\)/);
+});
+
+test("a Servant is never duplicated without a friend", () => {
+  for (const { front, back, friendSlot } of suggest(base).results) {
+    assert.equal(friendSlot, null);
+    const ids = [...front, ...back].map((s) => s.id);
+    assert.equal(new Set(ids).size, ids.length);
+  }
+});
+
+test("suggestions do not repeat the same frontline", () => {
+  const { results } = suggest({
+    ...base,
+    owned: new Set(servants.map((s) => s.id)),
+    friend: true,
+  });
+  const keys = results.map((r) =>
+    r.front
+      .map((s) => s.id)
+      .sort()
+      .join("|"),
+  );
+  assert.equal(new Set(keys).size, keys.length);
 });
