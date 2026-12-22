@@ -1,323 +1,296 @@
-const triangle = {
-  Saber: "Lancer",
-  Lancer: "Archer",
-  Archer: "Saber",
-  Rider: "Caster",
-  Caster: "Assassin",
-  Assassin: "Rider",
-};
-const weak = {
-  Saber: "Archer",
-  Lancer: "Saber",
-  Archer: "Lancer",
-  Rider: "Assassin",
-  Caster: "Rider",
-  Assassin: "Caster",
-};
-const has = (unit, tag) => unit.tags?.includes(tag);
-const unitCost = (u) => u.cost;
+// Ranks parties for boss fights and survival. Farming has its own planner.
+// Scores compare parties with each other; they are not damage predictions.
+import { createUnit, damagePerEnemy } from "./simulate.js";
+
+const ALLY = ["ptOne", "ptOneOther", "ptAll", "ptOther", "ptFull"];
+const top = (v) => (Array.isArray(v) ? v[v.length - 1] : v);
+const skillEffects = (unit) => unit.record.skills.flatMap((s) => s.fx);
+const tagCount = (unit, tags) =>
+  [...skillEffects(unit), ...unit.record.nps[0].before, ...unit.record.nps[0].after].filter(
+    (e) => e.k === "tag" && tags.includes(e.tag),
+  ).length;
+const allyCharge = (unit) =>
+  skillEffects(unit)
+    .filter((e) => e.k === "np" && ALLY.includes(e.to))
+    .reduce((n, e) => n + top(e.v), 0);
+
 // A friend's Servant uses none of the player's cost. The friend is tracked by
 // slot because it may be a copy of a Servant the player also fields.
 const partyCost = (party, friendSlot) =>
-  party.reduce(
-    (total, unit, slot) => total + (slot === friendSlot ? 0 : unitCost(unit)),
-    0,
-  );
-
-// Higher scores mean a better fit for the selected battle plan.
-function roleScore(unit, goal, enemy) {
-  let score = unit.role === "damage" ? 12 : unit.role === "support" ? 10 : 5;
-  if (goal === "farming") {
-    score += has(unit, "aoe") ? 9 : 0;
-    score += has(unit, "charge") ? 5 : 0;
-    score -= has(unit, "single") ? 4 : 0;
-  }
-  if (goal === "boss") {
-    score += has(unit, "single") ? 8 : 0;
-    score += has(unit, "defense") || has(unit, "heal") ? 4 : 0;
-  }
-  if (goal === "survival") {
-    score +=
-      has(unit, "defense") || has(unit, "heal") || has(unit, "survival")
-        ? 8
-        : 0;
-    score += has(unit, "taunt") ? 4 : 0;
-  }
-  if (enemy !== "any") {
-    if (
-      triangle[unit.className] === enemy ||
-      (unit.className === "Berserker" && unit.role === "damage")
-    )
-      score += 8;
-    if (weak[unit.className] === enemy) score -= 6;
-  }
-  return score;
-}
-function scoreFront(front, goal, enemy) {
-  const damage = front.filter((x) => x.role === "damage");
-  const supports = front.filter((x) => x.role === "support");
-  let score = front.reduce((n, x) => n + roleScore(x, goal, enemy), 0);
-  for (const d of damage) {
-    for (const s of supports) {
-      // Matching a support's NP card is not the same as a card-type buff.
-      if (
-        ["Arts", "Buster", "Quick"].includes(d.card) &&
-        has(s, d.card.toLowerCase())
-      )
-        score += 7;
-      if (has(s, "charge")) score += 5;
-      if (has(s, "np") && goal === "farming") score += 3;
-      if (has(s, "crit") && goal === "boss") score += 3;
-    }
-  }
-  if (damage.length === 1 && supports.length === 2) score += 13;
-  else if (damage.length === 2 && supports.length === 1)
-    score += goal === "farming" ? 11 : 6;
-  else if (damage.length === 0) score -= 16;
-  if (goal === "survival")
-    score +=
-      front.filter(
-        (x) => has(x, "defense") || has(x, "heal") || has(x, "survival"),
-      ).length * 5;
-  if (goal === "farming")
-    score += damage.filter((x) => has(x, "aoe")).length * 4;
-  return score;
-}
-function ceScore(ce, servant, goal) {
-  // Unknown CEs still remain usable. We simply avoid claiming a special synergy.
-  let score = 1;
-  const damage = servant.role === "damage";
-  if (damage) {
-    if (has(ce, "charge")) score += goal === "farming" ? 10 : 5;
-    if (has(ce, "np")) score += 9;
-    if (has(ce, "attack")) score += 5;
-    if (has(ce, servant.card?.toLowerCase())) score += 7;
-    if (has(ce, "crit") && goal === "boss") score += 6;
-  } else {
-    if (has(ce, "support")) score += 8;
-    if (has(ce, "defense")) score += goal === "survival" ? 9 : 4;
-    if (has(ce, "charge")) score += 2;
-  }
-  return score;
-}
-function assignCEs(party, ces, costLimit, goal, friendSlot) {
-  // Treat every owned CE copy as a separate item, then use each at most once.
-  const base = partyCost(party, friendSlot);
-  if (base > costLimit) return null;
-  let remaining = costLimit - base;
-  const copies = ces.flatMap((ce) =>
-    Array.from({ length: Math.min(6, ce.quantity || 0) }, () => ce),
-  );
-  const assignments = Array(party.length).fill(null);
-  let ceTotal = 0;
-
-  // Pick the strongest CE/Servant match across all unfilled slots each time.
-  // This avoids spending the only damage CE on a support just because it is first.
-  while (copies.length) {
-    let best = null;
-    party.forEach((servant, slot) => {
-      if (slot === friendSlot || assignments[slot]) return;
-      copies.forEach((ce, copyIndex) => {
-        if (unitCost(ce) <= remaining) {
-          const score = ceScore(ce, servant, goal) + 1 - unitCost(ce) * 0.025;
-          if (!best || score > best.score) best = { slot, copyIndex, score };
-        }
-      });
-    });
-
-    if (!best) break;
-    const [ce] = copies.splice(best.copyIndex, 1);
-    assignments[best.slot] = ce;
-    remaining -= unitCost(ce);
-    ceTotal += best.score;
-  }
-  return { assignments, cost: costLimit - remaining, ceScore: ceTotal };
-}
-function reasons(units, friendSlot, goal, enemy, assignments) {
-  const out = [];
-  const front = units.map((unit, slot) =>
-    slot === friendSlot ? { ...unit, name: `${unit.name} (friend)` } : unit,
-  );
-  const damage = front.find((s) => s.role === "damage");
-  const supports = front.filter((s) => s.role === "support");
-  if (damage && supports.length) {
-    const match = supports.find((s) => has(s, damage.card?.toLowerCase()));
-    if (match)
-      out.push(`${match.name} supports ${damage.name}'s ${damage.card} focus.`);
-    const chargers = supports.filter((s) => has(s, "charge"));
-    if (chargers.length)
-      out.push(
-        `${chargers.map((s) => s.name).join(" and ")} ${chargers.length === 1 ? "brings" : "bring"} NP charge support.`,
-      );
-  }
-  if (goal === "farming" && front.some((s) => has(s, "aoe")))
-    out.push("AoE damage helps clear farming waves.");
-  if (
-    goal === "survival" &&
-    front.some((s) => has(s, "defense") || has(s, "heal"))
-  )
-    out.push("Defensive or healing tools improve staying power.");
-  if (enemy !== "any" && front.some((s) => triangle[s.className] === enemy))
-    out.push(`Includes class advantage against ${enemy}.`);
-  if (assignments.some(Boolean))
-    out.push("Craft Essences are assigned within the cost limit.");
-  if (!out.length)
-    out.push("This lineup fits your selected roster and cost limit.");
-  return out.slice(0, 4);
-}
-const choose = (items, n) => {
-  if (n === 0) return [[]];
-  if (items.length < n) return [];
-  const result = [];
-  function walk(start, picked) {
-    if (picked.length === n) {
-      result.push([...picked]);
-      return;
-    }
-    for (let i = start; i <= items.length - (n - picked.length); i++) {
-      picked.push(items[i]);
-      walk(i + 1, picked);
-      picked.pop();
-    }
-  }
-  walk(0, []);
-  return result;
-};
+  party.reduce((n, unit, slot) => n + (slot === friendSlot ? 0 : unit.cost), 0);
 
 export function suggest({
   servants,
+  rules,
   ces,
   owned,
   core,
+  excluded = [],
+  details = {},
   friend,
-  goal = "balanced",
+  goal = "boss",
   enemy = "any",
   costLimit = 112,
 }) {
-  // A chosen core always stays in the frontline. Candidate teammates must be
-  // owned, except for one optional friend support Servant.
+  const wave = { count: 1, cls: enemy };
   const byId = new Map(servants.map((s) => [s.id, s]));
+  const banned = new Set(excluded);
+
+  /* Scoring */
+  const shapes = new Map();
+  const shapesOf = (unit) => {
+    if (!shapes.has(unit)) {
+      const d = details[unit.id] || {};
+      shapes.set(
+        unit,
+        unit.record.nps
+          .map((np, form) => ({ np, form }))
+          .filter(({ np }) => np.power)
+          .map(({ form }) => createUnit(unit.record, { np: d.np, levels: d.levels, form })),
+      );
+    }
+    return shapes.get(unit);
+  };
+  // Buffs a Servant can give to others, looked up once.
+  const gifts = new Map();
+  const giftsOf = (ally) => {
+    if (!gifts.has(ally))
+      gifts.set(
+        ally,
+        [...skillEffects(ally), ...ally.record.nps[0].before]
+          .filter((e) => (ALLY.includes(e.to) || e.to.startsWith("enemy")) && e.v)
+          .filter((e) => !e.vs && !["np", "cd", "gain", "regen"].includes(e.k))
+          .map((e) => ({ ...e, v: top(e.v) })),
+      );
+    return gifts.get(ally);
+  };
+  // One fully buffed NP against a single enemy.
+  function burst(unit, allies, ce = []) {
+    const given = allies.flatMap((ally) =>
+      giftsOf(ally).filter(
+        (e) => !e.need || e.need.some((t) => unit.record.traits.includes(t)),
+      ),
+    );
+    const debuffs = given.filter((e) => ["def", "cardres"].includes(e.k));
+    return Math.max(
+      0,
+      ...shapesOf(unit).map((shape) => {
+        const own = [...shape.skills.flatMap((s) => s.fx), ...shape.np.before].filter((e) => e.v);
+        const enemySide = own.filter((e) => ["def", "cardres"].includes(e.k));
+        const buffs = [...shape.buffs, ...own, ...given, ...ce].filter(
+          (e) => !["def", "cardres", "np"].includes(e.k),
+        );
+        return damagePerEnemy(shape, buffs, wave, rules, [...debuffs, ...enemySide]);
+      }),
+    );
+  }
+  const guards = new Map();
+  const guard = (unit) => {
+    if (!guards.has(unit)) guards.set(unit, guardOf(unit));
+    return guards.get(unit);
+  };
+  const guardOf = (unit) =>
+    tagCount(unit, ["defense"]) * 5 +
+    tagCount(unit, ["heal"]) * 5 +
+    tagCount(unit, ["taunt"]) * 4 +
+    tagCount(unit, ["guts"]) * 3;
+  const solo = new Map();
+  const soloBurst = (unit) => {
+    if (!solo.has(unit)) solo.set(unit, burst(unit, []));
+    return solo.get(unit);
+  };
+  const roles = new Map();
+  const isAttacker = (unit) => {
+    if (!roles.has(unit)) roles.set(unit, soloBurst(unit) > 0 && allyCharge(unit) < 50);
+    return roles.get(unit);
+  };
+
+  function rate(unit) {
+    const damage = isAttacker(unit) ? soloBurst(unit) / 4000 : 0;
+    if (goal === "survival") return guard(unit) + damage * 0.5;
+    const support = skillEffects(unit)
+      .filter((e) => ALLY.includes(e.to) && !e.vs && e.v)
+      .reduce((n, e) => n + top(e.v), 0);
+    return damage + support * 0.25 + guard(unit) * 0.4;
+  }
+  function scoreFront(front) {
+    const best = Math.max(
+      0,
+      ...front.map((unit, slot) =>
+        isAttacker(unit) ? burst(unit, front.filter((_, i) => i !== slot)) : 0,
+      ),
+    );
+    const attackers = front.filter(isAttacker).length;
+    const protection = front.reduce((n, unit) => n + guard(unit), 0);
+    const charge = Math.min(100, front.reduce((n, unit) => n + allyCharge(unit), 0));
+    const crit = front.reduce((n, unit) => n + tagCount(unit, ["crit"]), 0);
+    const penalty = attackers ? 0 : 30;
+    return goal === "survival"
+      ? protection * 1.5 + best / 10000 + charge * 0.05 - penalty
+      : best / 2500 + charge * 0.15 + crit * 1.5 + protection * 0.3 - penalty;
+  }
+
+  /* Craft Essences */
+  const ceValues = new Map();
+  function ceValue(ce, unit) {
+    const key = `${ce.id}:${unit.id}`;
+    if (ceValues.has(key)) return ceValues.get(key);
+    const { record } = ce;
+    const fx = record.owner ? [] : ce.mlb ? record.mlb : record.fx;
+    const charge = fx.filter((e) => e.k === "np").reduce((n, e) => n + e.v, 0);
+    const safe = fx.filter((e) => e.k === "tag" && ["defense", "heal", "guts"].includes(e.tag)).length;
+    const gain = isAttacker(unit) ? burst(unit, [], fx) / soloBurst(unit) - 1 : 0;
+    const value =
+      gain * 40 + charge * (isAttacker(unit) ? 0.1 : 0.06) + safe * (goal === "survival" ? 6 : 1);
+    ceValues.set(key, value);
+    return value;
+  }
+  function assignCEs(party, friendSlot) {
+    let remaining = costLimit - partyCost(party, friendSlot);
+    const copies = new Map(ces.map((ce) => [ce, Math.min(6, ce.quantity || 0)]));
+    const assignments = Array(party.length).fill(null);
+    let total = 0;
+    // Take the best remaining match each time, so an attacker's CE is not
+    // spent on a support that happens to come first.
+    for (;;) {
+      let best = null;
+      party.forEach((unit, slot) => {
+        if (slot === friendSlot || assignments[slot]) return;
+        for (const [ce, left] of copies) {
+          if (!left || ce.cost > remaining) continue;
+          const value = ceValue(ce, unit);
+          if (value > 0 && (!best || value > best.value)) best = { slot, ce, value };
+        }
+      });
+      if (!best) break;
+      copies.set(best.ce, copies.get(best.ce) - 1);
+      assignments[best.slot] = best.ce;
+      remaining -= best.ce.cost;
+      total += best.value;
+    }
+    return { assignments, cost: costLimit - remaining, value: total };
+  }
+
+  /* Candidates */
   const locked = core.map((id) => byId.get(id)).filter(Boolean);
-  if (!locked.length)
-    return { error: "Choose at least one core Servant to build around." };
-  if (locked.length > 3)
-    return { error: "Choose no more than three core Servants." };
-  const unownedCore = locked.filter((s) => !owned.has(s.id));
-  if (unownedCore.length > (friend ? 1 : 0))
+  if (locked.length > 3) return { error: "Choose no more than three core Servants." };
+  const unowned = locked.filter((s) => !owned.has(s.id));
+  if (unowned.length > (friend ? 1 : 0))
     return {
       error: friend
         ? "Only one unowned core Servant can use the friend support slot."
         : "Own your core Servant or enable a friend support slot.",
     };
-  const ownedUnits = servants.filter(
-    (s) => owned.has(s.id) && !core.includes(s.id),
-  );
-  // Any support may come from a friend, including one the player owns.
-  const friendCandidates =
-    friend && !unownedCore.length
-      ? servants.filter((s) => s.role === "support")
-      : [];
-  const coreFriendSlot = unownedCore.length
-    ? locked.indexOf(unownedCore[0])
-    : null;
   const need = 3 - locked.length;
+  const available = servants.filter(
+    (s) => owned.has(s.id) && !banned.has(s.id) && !core.includes(s.id),
+  );
+  const byRate = available
+    .map((unit) => ({ unit, value: rate(unit) }))
+    .sort((a, b) => b.value - a.value)
+    .map((r) => r.unit);
   // Keep the cheapest units alongside the best ones, so a frontline that fits
   // the cost limit is always considered when one exists.
-  const frontPool = [
+  const pool = [
     ...new Set([
-      ...ownedUnits
-        .toSorted((a, b) => roleScore(b, goal, enemy) - roleScore(a, goal, enemy))
-        .slice(0, 20),
-      ...ownedUnits
-        .toSorted((a, b) => unitCost(a) - unitCost(b))
-        .slice(0, need),
+      ...byRate.slice(0, 16),
+      ...[...available].sort((a, b) => a.cost - b.cost).slice(0, need),
     ]),
   ];
+  const friends =
+    friend && !unowned.length && need
+      ? servants
+          .filter((s) => !banned.has(s.id) && !isAttacker(s))
+          .map((unit) => ({ unit, value: rate(unit) }))
+          .sort((a, b) => b.value - a.value)
+          .slice(0, 12)
+          .map((r) => r.unit)
+      : [];
+  const coreFriend = unowned.length ? locked.indexOf(unowned[0]) : null;
   const fronts = [];
-  for (const countFriend of friendCandidates.length && need ? [0, 1] : [0]) {
-    for (const group of choose(frontPool, need - countFriend)) {
+  for (const group of combinations(pool, need))
+    fronts.push({ front: [...locked, ...group], friendSlot: coreFriend });
+  if (friends.length)
+    for (const group of combinations(pool, need - 1)) {
       const own = [...locked, ...group];
-      if (countFriend) {
-        for (const support of friendCandidates)
-          fronts.push({ front: [...own, support], friendSlot: own.length });
-      } else fronts.push({ front: own, friendSlot: coreFriendSlot });
+      for (const unit of friends) fronts.push({ front: [...own, unit], friendSlot: own.length });
     }
-  }
-  if (!fronts.length)
-    return { error: "Add enough owned Servants to complete the frontline." };
-  const unique = [];
-  const seen = new Set();
-  for (const row of fronts) {
-    const ids = row.front.map((x) => x.id).sort();
-    const key = [...ids, `friend:${row.front[row.friendSlot]?.id}`].join("|");
-    if (!seen.has(key)) {
-      seen.add(key);
-      unique.push(row);
-    }
-  }
-  const ranked = unique
+  if (!fronts.length) return { error: "Add enough owned Servants to complete the frontline." };
+
+  const ranked = fronts
     .filter((row) => partyCost(row.front, row.friendSlot) <= costLimit)
-    .map((row) => ({
-      ...row,
-      baseScore: scoreFront(row.front, goal, enemy),
-    }))
-    .sort((a, b) => b.baseScore - a.baseScore)
-    .slice(0, 50);
+    .map((row) => ({ ...row, base: scoreFront(row.front) }))
+    .sort((a, b) => b.base - a.base);
+  if (!ranked.length)
+    return { error: "No party fits this cost limit. Raise it or use lower-cost Servants." };
+
+  const seen = new Set();
   const results = [];
-  for (const row of ranked) {
-    const { front, friendSlot } = row;
-    const used = new Set(
-      front.filter((_, slot) => slot !== friendSlot).map((s) => s.id),
-    );
-    const remainingCost = costLimit - partyCost(front, friendSlot);
-    let backCost = 0;
-    const back = [];
-    const eligibleBack = servants
-      .filter((s) => owned.has(s.id) && !used.has(s.id))
-      .sort(
-        (a, b) =>
-          unitCost(a) - unitCost(b) ||
-          roleScore(b, "survival", enemy) - roleScore(a, "survival", enemy),
-      );
-    for (const unit of eligibleBack) {
-      if (back.length === 3) break;
-      if (backCost + unitCost(unit) <= remainingCost) {
-        back.push(unit);
-        backCost += unitCost(unit);
-      }
-    }
-    const party = [...front, ...back];
-    const ce = assignCEs(party, ces, costLimit, goal, friendSlot);
-    if (!ce) continue;
-    const score = Math.round(row.baseScore + ce.ceScore * 0.4);
+  for (const { front, friendSlot, base } of ranked) {
+    const key = front.map((s) => s.id).sort().join("|");
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const back = backline(front, friendSlot);
+    const gear = assignCEs([...front, ...back], friendSlot);
     results.push({
       front,
       back,
-      ces: ce.assignments,
-      cost: ce.cost,
-      score,
-      reasons: reasons(front, friendSlot, goal, enemy, ce.assignments),
+      ces: gear.assignments,
+      cost: gear.cost,
+      score: Math.round(base + gear.value * 0.4),
+      reasons: reasons(front, friendSlot),
       friendSlot,
     });
+    if (results.length === 30) break;
   }
   results.sort((a, b) => b.score - a.score);
-  const distinct = [];
-  const signatures = new Set();
-  for (const result of results) {
-    const key = result.front
-      .map((s) => s.id)
-      .sort()
-      .join("|");
-    if (!signatures.has(key)) {
-      signatures.add(key);
-      distinct.push(result);
+  return { results: results.slice(0, 3) };
+
+  function backline(front, friendSlot) {
+    const used = new Set(front.filter((_, i) => i !== friendSlot).map((s) => s.id));
+    // A party holds five of your own Servants plus one support.
+    const room = 5 - used.size;
+    let left = costLimit - partyCost(front, friendSlot);
+    const back = [];
+    const order = [...available].sort((a, b) => a.cost - b.cost || guard(b) - guard(a));
+    for (const unit of order) {
+      if (back.length === Math.min(3, room)) break;
+      if (used.has(unit.id) || unit.cost > left) continue;
+      back.push(unit);
+      left -= unit.cost;
     }
-    if (distinct.length === 3) break;
+    return back;
   }
-  if (!distinct.length)
-    return {
-      error:
-        "No party fits this cost limit. Raise it or use lower-cost Servants.",
-    };
-  return { results: distinct };
+
+  function reasons(front, friendSlot) {
+    // Work with slots, because a friend may be a copy of an owned Servant.
+    const slots = front.map((unit, slot) => ({
+      unit,
+      name: slot === friendSlot ? `${unit.name} (friend)` : unit.name,
+      damage: isAttacker(unit) ? burst(unit, front.filter((_, i) => i !== slot)) : 0,
+    }));
+    const names = (list) => list.map((s) => s.name).join(" and ");
+    const out = [];
+    const lead = slots.reduce((a, b) => (b.damage > a.damage ? b : a));
+    if (lead.damage) {
+      const np = details[lead.unit.id]?.np || 1;
+      out.push(
+        `${lead.name}'s NP deals about ${Math.round(lead.damage / 1000)}k at NP${np} with every buff active.`,
+      );
+      const relation = rules.classRelation[lead.unit.record.cls]?.[enemy] ?? 1;
+      if (relation > 1) out.push(`${lead.name} deals ${relation}x damage to this class.`);
+    }
+    const chargers = slots.filter((s) => s !== lead && allyCharge(s.unit) >= 20);
+    if (chargers.length) out.push(`NP charge for allies: ${names(chargers)}.`);
+    const protectors = slots.filter((s) => guard(s.unit) >= 8);
+    if (protectors.length) out.push(`Defense and healing: ${names(protectors)}.`);
+    return out.length ? out : ["This lineup fits your roster and cost limit."];
+  }
+}
+
+function combinations(items, size) {
+  if (size === 0) return [[]];
+  return items.flatMap((item, i) =>
+    combinations(items.slice(i + 1), size - 1).map((rest) => [item, ...rest]),
+  );
 }

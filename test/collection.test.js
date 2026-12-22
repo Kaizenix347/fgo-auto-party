@@ -1,6 +1,5 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ceSeeds, servantSeeds } from "../src/data.js";
 import {
   createBackup,
   mergeCollection,
@@ -11,7 +10,18 @@ import {
   restoreBackup,
 } from "../src/collection.js";
 
-const sample = { servants: servantSeeds, ces: ceSeeds };
+// A catalog that is missing Gilgamesh and the Rider Kintoki.
+const unit = (no, name, className) => ({ id: String(no), name, className });
+const servantSample = [
+  unit(284, "Altria Caster", "Caster"),
+  unit(309, "Morgan", "Berserker"),
+  unit(51, "Sakata Kintoki", "Berserker"),
+];
+const ceSample = [
+  { id: "34", name: "Kaleidoscope" },
+  { id: "48", name: "The Black Grail" },
+];
+const sample = { servants: servantSample, ces: ceSample };
 const saved = {
   ownedServants: [
     { id: "284", name: "Altria Caster", className: "Caster" },
@@ -37,10 +47,10 @@ test("removing a visible Servant keeps hidden ones", () => {
 
 test("new picks are saved with a name and class", () => {
   const state = resolveCollection({}, sample);
-  const morgan = servantSeeds.find((s) => s.name === "Morgan");
-  const kaleidoscope = ceSeeds.find((c) => c.name === "Kaleidoscope");
+  const morgan = servantSample.find((s) => s.name === "Morgan");
+  const kaleidoscope = ceSample.find((c) => c.name === "Kaleidoscope");
   state.owned.add(morgan.id);
-  state.ceCounts = { [kaleidoscope.id]: 1, [ceSeeds[1].id]: 0 };
+  state.ceCounts = { [kaleidoscope.id]: 1, [ceSample[1].id]: 0 };
   const merged = mergeCollection({}, sample, state);
   assert.deepEqual(merged.ownedServants, [
     { id: morgan.id, name: "Morgan", className: "Berserker" },
@@ -86,7 +96,7 @@ test("corrupt data is set aside", () => {
 test("friend defaults on, but a saved choice wins", () => {
   assert.equal(readSettings({}).friend, true);
   assert.equal(readSettings({ friend: false }).friend, false);
-  assert.equal(readSettings({ goal: "<b>" }).goal, "balanced");
+  assert.equal(readSettings({ goal: "<b>" }).goal, "farming");
   assert.equal(readSettings({}).cost, 112);
 });
 
@@ -168,3 +178,36 @@ for (const region of [{}, { foo: 1 }, { ownedServants: [5, null, {}] }])
     });
     assert.throws(() => parseBackup(text), /damaged/);
   });
+
+test("entries saved from the old sample catalog still resolve", () => {
+  const data = {
+    ownedServants: [{ id: "seed-s-0", name: "Artoria Caster", className: "Caster" }],
+  };
+  assert.deepEqual([...resolveCollection(data, sample).owned], ["284"]);
+});
+
+test("old settings carry over", () => {
+  const settings = readSettings({ goal: "balanced", enemy: "Saber" });
+  assert.equal(settings.goal, "farming");
+  assert.equal(settings.enemy, "saber");
+});
+
+test("damaged settings fall back to safe values", () => {
+  const settings = readSettings({
+    waves: [{ count: 99, cls: "<b>", hp: -5 }, null],
+    details: { 1: { np: 9, levels: [0, 11, "x"], append2: 500 }, 2: "x" },
+    mysticCode: "nope",
+    excluded: [1, null, "2"],
+    limitBroken: "x",
+    teams: [5],
+  });
+  assert.deepEqual(settings.waves[0], { count: 6, cls: "any", hp: null });
+  assert.equal(settings.waves.length, 3);
+  assert.deepEqual(settings.details, {
+    1: { np: 5, levels: [1, 10, 10], append2: 20, append5: false },
+  });
+  assert.equal(settings.mysticCode, 20);
+  assert.deepEqual(settings.excluded, ["1", "2"]);
+  assert.deepEqual(settings.limitBroken, []);
+  assert.deepEqual(settings.teams, []);
+});

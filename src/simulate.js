@@ -25,11 +25,24 @@ const atLevel = (effects, level) =>
   }));
 
 export function createSkills(skills, levels = [10, 10, 10]) {
-  return skills.map((s, i) => ({
-    name: s.name,
-    cd: at(s.cd, levels[i] ?? 10),
-    fx: atLevel(s.fx, levels[i] ?? 10).filter((e) => e.k !== "tag"),
-  }));
+  return skills.map((s, i) => {
+    const fx = atLevel(s.fx, levels[i] ?? 10).filter((e) => e.k !== "tag");
+    const has = (k) => fx.some((e) => e.k === k);
+    return {
+      name: s.name,
+      cd: at(s.cd, levels[i] ?? 10),
+      fx,
+      // Looked up often while searching, so worked out once.
+      charges: has("np"),
+      form: has("form"),
+      swap: has("swap"),
+      cools: has("cd"),
+      stuns: fx.some((e) => e.k === "late" && e.fx.some((f) => f.k === "stun")),
+      targeted: fx.some((e) => ["ptOne", "ptOneOther"].includes(e.to)),
+      selfOnly: fx.every((e) => e.to === "self" || e.k === "swap"),
+      turns: Math.min(99, ...fx.filter((e) => e.turns).map((e) => e.turns)),
+    };
+  });
 }
 
 // Combine a Servant's record with its levels, CE and appends.
@@ -163,7 +176,7 @@ export function useSkill(context, state, { unit, skill, target }) {
   const cooldowns = isMystic ? state.mystic : state.cooldowns[unit];
   if (cooldowns[skill] > 0) throw new Error("That skill is on cooldown");
   const used = (isMystic ? mystic : units[unit]).skills[skill];
-  if (!isMystic && state.fired[unit] && used.fx.some((e) => e.k === "form"))
+  if (!isMystic && state.fired[unit] && used.form)
     throw new Error("This skill changes form and must come before the NP");
   const early = !isMystic && units[unit].reload && !state.used[unit][skill];
   cooldowns[skill] = used.cd - (early ? 1 : 0);

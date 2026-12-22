@@ -61,7 +61,7 @@ async function build(region) {
 // One record per line keeps the file small and its changes readable.
 function serialize(data) {
   const fields = Object.entries(data).map(([key, value]) =>
-    Array.isArray(value)
+    typeof value[0] === "object"
       ? `${JSON.stringify(key)}:[\n${value.map((v) => JSON.stringify(v)).join(",\n")}\n]`
       : `${JSON.stringify(key)}:${JSON.stringify(value)}`,
   );

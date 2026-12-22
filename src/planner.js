@@ -86,8 +86,6 @@ function combinations(items, size) {
 
 /* ---------- Playing out one party ---------- */
 
-const uses = (skill, kinds) => skill.fx.some((e) => kinds.includes(e.k));
-
 // Does any effect of this skill help one of the Servants who still fire?
 function helps(context, skill, user, wave) {
   const cards = context.firing.slice(wave).map((i) => context.units[i].np.card);
@@ -100,7 +98,6 @@ function helps(context, skill, user, wave) {
     return ["atk", "dmg", "npd", "def", "boost"].includes(e.k);
   });
 }
-const stuns = (skill) => skill.fx.some((e) => e.k === "late" && e.fx.some((f) => f.k === "stun"));
 
 function readySkills(context, state) {
   const { units, mystic, swap } = context;
@@ -110,11 +107,11 @@ function readySkills(context, state) {
   for (const unit of present)
     units[unit].skills.forEach((skill, i) => {
       if (state.cooldowns[unit][i] > 0) return;
-      if (state.fired[unit] && uses(skill, ["form"])) return;
+      if (state.fired[unit] && skill.form) return;
       list.push({ unit, skill: i, data: skill });
     });
   (mystic?.skills || []).forEach((skill, i) => {
-    if (state.mystic[i] <= 0 && !uses(skill, ["swap"]))
+    if (state.mystic[i] <= 0 && !skill.swap)
       list.push({ unit: MYSTIC, skill: i, data: skill });
   });
   return list;
@@ -163,8 +160,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
   const last = context.waves.length - 1;
 
   const act = (state, actions, option, target) => {
-    const targeted = option.data.fx.some((e) => ["ptOne", "ptOneOther"].includes(e.to));
-    const action = { unit: option.unit, skill: option.skill, ...(targeted && { target }) };
+    const action = { unit: option.unit, skill: option.skill, ...(option.data.targeted && { target }) };
     useSkill(context, state, action);
     actions.push(action);
   };
@@ -178,15 +174,13 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
       const { data, unit } = option;
       const leaving = context.swap?.wave === wave && context.swap.out === unit;
       const lastChance = wave === last || leaving;
-      const charges = uses(data, ["np"]);
       // Batteries are spent by the gauge search; leftovers add their buffs.
-      if (charges !== final || (final && !lastChance)) continue;
+      if (data.charges !== final || (final && !lastChance)) continue;
       if (final && state.used[unit]?.[option.skill] && state.cooldowns[unit][option.skill] > 0) continue;
-      const turns = Math.min(...data.fx.filter((e) => e.turns).map((e) => e.turns), 99);
-      const selfOnly = data.fx.every((e) => e.to === "self" || e.k === "swap");
-      if (selfOnly && unit !== firing) continue;
+      const { turns } = data;
+      if (data.selfOnly && unit !== firing) continue;
       const firesAgain = context.firing.slice(wave + 1).includes(firing);
-      if (stuns(data) && firesAgain) continue;
+      if (data.stuns && firesAgain) continue;
       // Save short buffs for the last wave, where enemies are toughest.
       if (!lastChance && turns < 3 && wave + turns <= last) continue;
       act(state, actions, option, firing);
@@ -216,7 +210,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
     const options = readySkills(context, prepared)
       .map((o) => ({ ...o, charge: chargeFrom(context, prepared, o, firing) }))
       .filter((o) => o.charge > 0)
-      .filter((o) => !(stuns(o.data) && context.firing.slice(state.wave + 1).includes(firing)));
+      .filter((o) => !(o.data.stuns && context.firing.slice(state.wave + 1).includes(firing)));
     let sets = needed ? chargeSets(options, needed - 1) : [[]];
     if (!sets.length) {
       if (!allowShort) return;
@@ -257,7 +251,7 @@ function solve(context, { allowShort = false, limit = 1, budget = 30 } = {}) {
 function canLoop(context) {
   const { units, firing, waves, mystic } = context;
   const all = [...units.map((u, i) => [i, u.skills]), [MYSTIC, mystic?.skills || []]];
-  const reduces = all.some(([, skills]) => skills.some((s) => uses(s, ["cd"])));
+  const reduces = all.some(([, skills]) => skills.some((s) => s.cools));
   const shooters = [...new Set(firing)];
   const supply = shooters.map((target) => {
     const { np, gauge, buffs } = units[target];
@@ -347,7 +341,7 @@ export function planFarming(input) {
   const rules = { classRelation: data.classRelation, classAttack: data.classAttack };
   const code = data.mysticCodes.find((m) => m.id === input.mysticCode);
   const mystic = code && { name: code.name, skills: createSkills(code.skills, Array(10).fill(10)) };
-  const canSwap = Boolean(mystic?.skills.some((s) => uses(s, ["swap"])));
+  const canSwap = Boolean(mystic?.skills.some((s) => s.swap));
 
   const mine = (no) => {
     const d = details[no] || {};
@@ -472,7 +466,7 @@ export function planFarming(input) {
   const copies = new Map(input.ces.map((c) => [c.no, c.count]));
 
   /* Play out every candidate */
-  const evaluate = (candidates, allowShort) => {
+  const evaluate = (candidates, { allowShort = false, allowTrios = true, plugLimit = LIMITS.plugs }) => {
     const found = [];
     for (const { front } of candidates) {
       const taken = new Set(front.filter((m) => !m.friend).map((m) => m.record.no));
@@ -485,27 +479,28 @@ export function planFarming(input) {
       const card = forms(lead.record, waves)[0].np.card;
       const plugs = [
         null,
-        ...rate(bench, (m) => supportValue(m.record, card), LIMITS.plugs - 1),
+        ...rate(bench, (m) => supportValue(m.record, card), plugLimit - 1),
       ].filter((p) => !p || cost([...front, p]) <= costLimit);
       for (const plug of plugs) {
         const members = plug ? [...front, plug] : front;
-        const outcome = playParty(members, front.length, { allowShort });
-        if (outcome) found.push(outcome);
+        const outcome = playParty(members, front.length, { allowShort, allowTrios });
+        if (outcome) found.push({ ...outcome, front });
       }
     }
     return found;
   };
 
   function playParty(members, size, options) {
-    const { allowShort } = options;
+    const { allowShort, allowTrios } = options;
     const spare = costLimit - cost(members);
     const attackersHere = members.slice(0, size).map((m, i) => ({ m, i })).filter(({ m }) => canAttack(m));
     // Locked attackers may also be there only for support, so try each alone.
     attackersHere.sort((a, b) => attackerValueCached(b.m) - attackerValueCached(a.m));
     const groups = [
       ...attackersHere.slice(0, 2).map((a) => [a]),
-      ...combinations(attackersHere, 2),
-      ...(attackersHere.length === 3 ? [attackersHere] : []),
+      // Pairs are built around the strongest attacker.
+      ...attackersHere.slice(1).map((a) => [attackersHere[0], a]),
+      ...(attackersHere.length === 3 && allowTrios ? [attackersHere] : []),
     ];
     let best = null;
     for (const group of groups)
@@ -518,15 +513,11 @@ export function planFarming(input) {
           for (const firing of firingOrders(group, shapes)) {
             const units = members.map((m, i) => {
               const g = group.findIndex((a) => a.i === i);
-              return createUnit(m.record, {
-                ...m.options,
-                form: g >= 0 ? shapes[g] : 0,
-                ce: (g >= 0 && gear[g]?.fx) || [],
-              });
+              return g >= 0 ? unitOf(m, shapes[g], gear[g]) : unitOf(m, 0, null);
             });
+            if (!allowShort && !canLoop({ units, waves, firing, mystic })) continue;
             for (const swap of swapChoices(members, size, firing)) {
               const context = { units, waves, firing, swap, mystic, rules };
-              if (!allowShort && !canLoop(context)) continue;
               const solution = solve(context, options);
               if (!solution) continue;
               if (!allowShort) looped = true;
@@ -537,6 +528,16 @@ export function planFarming(input) {
         }
       }
     return best;
+  }
+
+  const unitCache = new Map();
+  function unitOf(m, form, ce) {
+    if (!unitCache.has(m)) unitCache.set(m, new Map());
+    const cache = unitCache.get(m);
+    const key = `${form}:${ce?.no}:${ce?.mlb}`;
+    if (!cache.has(key))
+      cache.set(key, createUnit(m.record, { ...m.options, form, ce: ce?.fx || [] }));
+    return cache.get(key);
   }
 
   const formChoices = (group) =>
@@ -609,12 +610,19 @@ export function planFarming(input) {
     return options;
   }
 
-  let found = evaluate(chosenFronts, false);
-  if (!found.length) found = evaluate(chosenFronts.slice(0, 12), true);
+  // A quick pass over every frontline, then a closer look at the best few.
+  const order = (a, b) =>
+    compareOutcome(a.context, a, b) || cost(a.members) - cost(b.members);
+  let found = evaluate(chosenFronts, { allowTrios: false, plugLimit: 2 }).sort(order);
+  // When HP is known and nothing clears it yet, more parties deserve a look.
+  const enough = found.length && ["clears", "loops"].includes(verdictOf(found[0].context, found[0].waves));
+  const promising = found.length
+    ? [...new Set(found.map((o) => o.front))].slice(0, enough ? 8 : 24).map((front) => ({ front }))
+    : chosenFronts;
+  found = [...found, ...evaluate(promising, {})];
+  if (!found.length) found = evaluate(chosenFronts.slice(0, 12), { allowShort: true });
   if (!found.length) return { error: "No attacker here can reach every wave." };
-  found.sort(
-    (a, b) => compareOutcome(a.context, a, b) || cost(a.members) - cost(b.members),
-  );
+  found.sort(order);
 
   // Look harder at the leaders: more skill orders for the same party.
   found = found.map((o, i) => {
@@ -622,9 +630,7 @@ export function planFarming(input) {
     const better = solve(o.context, { limit: 12, budget: 400 });
     return better && compareOutcome(o.context, better, o) < 0 ? { ...o, ...better } : o;
   });
-  found.sort(
-    (a, b) => compareOutcome(a.context, a, b) || cost(a.members) - cost(b.members),
-  );
+  found.sort(order);
 
   /* Three different suggestions */
   const results = [];
@@ -673,6 +679,7 @@ export function planFarming(input) {
       swap: context.swap && context.swap,
       waves: o.waves.map((w, i) => ({
         ...w,
+        hp: waves[i].hp,
         damage: Math.round(w.damage),
         actions: o.actions[i].map((a) => ({
           ...a,
